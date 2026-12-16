@@ -1,0 +1,162 @@
+@import "tailwindcss";
+
+:root {
+  --bg-ivory: #f8f4ea;
+  --bg-cream: #f1ebdd;
+  --bg-card: #fffcf5;
+  --text-espresso: #30251f;
+  --text-taupe: #75675a;
+  --border-beige: #d5c5aa;
+  --border-sand: #e6ddcf;
+  --accent-bronze: #a77b55;
+  --accent-olive: #777a60;
+  --espresso-deep: #241b16;
+  --status-positive: #5b6647;
+  --status-caution: #9b6a3a;
+  --status-alert: #8f4133;
+}
+
+@theme inline {
+  --color-background: var(--bg-ivory);
+  --color-foreground: var(--text-espresso);
+  --color-ivory: var(--bg-ivory);
+  --color-cream: var(--bg-cream);
+  --color-paper: var(--bg-card);
+  --color-espresso: var(--text-espresso);
+  --color-taupe: var(--text-taupe);
+  --color-beige: var(--border-beige);
+  --color-sand: var(--border-sand);
+  --color-bronze: var(--accent-bronze);
+  --color-olive: var(--accent-olive);
+  --font-sans: var(--font-manrope), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-heading: var(--font-roboto-condensed), var(--font-manrope), -apple-system, sans-serif;
+  --font-serif: var(--font-roboto-condensed), var(--font-manrope), -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg-ivory);
+  color: var(--text-espresso);
+  font-family: var(--font-sans);
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-editorial {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+/* Typographic hierarchy: Roboto Condensed 600 headings, Manrope 400/500/600 UI & metrics */
+.type-page-title {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  line-height: 1.08;
+  font-size: clamp(2rem, 3vw, 2.95rem);
+}
+
+.type-section-heading {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.12;
+  font-size: clamp(1.625rem, 2.25vw, 2.25rem);
+}
+
+.type-card-heading {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.2;
+  font-size: clamp(1.325rem, 1.7vw, 1.65rem);
+}
+
+.type-destination-title {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  letter-spacing: -0.016em;
+  line-height: 1.12;
+  font-size: clamp(1.75rem, 2.25vw, 2.25rem);
+}
+
+.type-metric {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+}
+
+@keyframes editorialFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes accordionReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.editorial-enter {
+  animation: editorialFadeUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.accordion-enter {
+  animation: accordionReveal 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Restrained editorial scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f1ebdd;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d5c5aa;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a77b55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editorial-enter,
+  .accordion-enter {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

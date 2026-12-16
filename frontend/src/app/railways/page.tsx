@@ -1,0 +1,553 @@
+"use client";
+
+import React, { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  ArrowRight,
+  BookmarkCheck,
+  Check,
+  Clock,
+  Filter,
+  ShieldAlert,
+  Train,
+} from "lucide-react";
+import { AppShell } from "@/components/AppShell";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  Input,
+  SectionLabel,
+  Select,
+  StatusNotice,
+} from "@/components/ui/primitives";
+import { apiRequest, getToken } from "@/lib/api";
+import {
+  formatINR,
+  formatScheduleRange,
+  formatServiceCode,
+  formatStopsOrTransfers,
+} from "@/lib/utils";
+
+interface RailJourney {
+  id: string;
+  db_option_id?: number;
+  search_id?: number;
+  train_number: string;
+  train_name: string;
+  origin_station: string;
+  destination_station: string;
+  via: string;
+  travel_date: string;
+  travel_weekday?: string;
+  departure_time: string;
+  arrival_time: string;
+  duration_minutes: number;
+  duration_label: string;
+  running_days?: string[];
+  available_classes?: string[];
+  transfers: number;
+  transfer_buffer_mins: number;
+  selected_class: string;
+  fare_per_person: number | null;
+  total_fare: number | null;
+  availability: string;
+  availability_status?: string;
+  comfort_rating: number;
+  delay_risk: string;
+  highlights: string[];
+  data_source: string;
+  verification_status: string;
+  is_live?: boolean;
+  is_bookable?: boolean;
+  last_updated?: string;
+}
+
+export default function RailwaysPage() {
+  const router = useRouter();
+  const [source, setSource] = useState("Hyderabad");
+  const [destination, setDestination] = useState("Mysore");
+  const [travelDate, setTravelDate] = useState("2027-01-15");
+  const [travellers, setTravellers] = useState(2);
+  const [preferredClass, setPreferredClass] = useState("3A");
+  const [maxBudget, setMaxBudget] = useState<string>("");
+  const [preferredDepTime, setPreferredDepTime] = useState("any");
+  const [journeyType, setJourneyType] = useState<"all" | "direct" | "connecting">("all");
+  const [sortBy, setSortBy] = useState("recommended");
+  const [maxTransfers, setMaxTransfers] = useState<string>("all");
+  const [loading, setLoading] = useState(false);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [searchMeta, setSearchMeta] = useState<{
+    search_id?: number;
+    is_live?: boolean;
+    data_source?: string;
+    last_updated?: string;
+    travel_weekday?: string;
+  } | null>(null);
+  const [journeys, setJourneys] = useState<RailJourney[]>([]);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+
+  const handleSearch = async (e?: React.FormEvent, overrideSort?: string) => {
+    if (e) e.preventDefault();
+    setLoading(true);
+    setError(null);
+    setToast(null);
+    try {
+      const effectiveSort = overrideSort || sortBy;
+      const params = new URLSearchParams({ sort_by: effectiveSort });
+      if (maxTransfers !== "all") params.set("max_transfers", maxTransfers);
+      const res = await apiRequest<{
+        search_id?: number;
+        notice: string;
+        is_live?: boolean;
+        data_source?: string;
+        last_updated?: string;
+        travel_weekday?: string;
+        journeys: RailJourney[];
+      }>(`/api/railways/search?${params.toString()}`, {
+        method: "POST",
+        auth: Boolean(getToken()),
+        body: JSON.stringify({
+          source,
+          destination,
+          travel_date: travelDate,
+          travellers,
+          preferred_class: preferredClass,
+          max_budget: maxBudget ? Number(maxBudget) : null,
+          preferred_departure_time: preferredDepTime,
+          journey_type: journeyType,
+        }),
+      });
+      setJourneys(res.journeys);
+      setNotice(res.notice);
+      setSearchMeta({
+        search_id: res.search_id,
+        is_live: res.is_live,
+        data_source: res.data_source,
+        last_updated: res.last_updated,
+        travel_weekday: res.travel_weekday,
+      });
+      setCompareIds(res.journeys.slice(0, 2).map((j) => j.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Railway search failed.");
+      setJourneys([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggleCompare = (id: string) => {
+    setCompareIds((prev) =>
+      prev.includes(id)
+        ? prev.filter((x) => x !== id)
+        : prev.length < 3
+        ? [...prev, id]
+        : [...prev.slice(1), id]
+    );
+  };
+
+  const handleSelectJourney = async (j: RailJourney) => {
+    if (!getToken()) {
+      router.push("/auth");
+      return;
+    }
+    setSavingId(j.id);
+    setError(null);
+    try {
+      const saved = await apiRequest<{ id: number }>("/api/travel/select-journey", {
+        method: "POST",
+        body: JSON.stringify({
+          search_id: searchMeta?.search_id || j.search_id || null,
+          transport_option_id: j.db_option_id || null,
+          mode: "train",
+          recommendation_category: "custom",
+          option_snapshot: j,
+        }),
+      });
+      setToast(
+        `Saved ${j.train_name} (#${j.train_number}) to your account. Open AI Planner to build an itinerary around it.`
+      );
+      void saved;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save journey.");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const compared = journeys.filter((j) => compareIds.includes(j.id));
+
+  return (
+    <AppShell
+      title="Railway Intelligence"
+      subtitle="Date-specific rail discovery, running-day checks, availability provenance & fare comparison"
+    >
+      <div className="space-y-6">
+        <StatusNotice
+          type={searchMeta?.is_live ? "success" : "warning"}
+          title={
+            searchMeta?.is_live
+              ? `Live Authorized Railway Provider (${searchMeta.data_source})`
+              : "Demo Railway Mode (No Live IRCTC Scraping)"
+          }
+          message={
+            notice ||
+            "Select your route and exact journey date to retrieve date-validated trains. Live seat availability is explicitly marked unavailable unless an authorized railway provider key is configured."
+          }
+        />
+
+        <Card surface="cream" className="p-6">
+          <form onSubmit={(e) => handleSearch(e)} className="space-y-4">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-[#75675A] mb-1">
+                  From City / Station
+                </label>
+                <Input value={source} onChange={(e) => setSource(e.target.value)} required />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#75675A] mb-1">
+                  To City / Station
+                </label>
+                <Input
+                  value={destination}
+                  onChange={(e) => setDestination(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#75675A] mb-1">
+                  Journey Date
+                </label>
+                <Input
+                  type="date"
+                  value={travelDate}
+                  onChange={(e) => setTravelDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#75675A] mb-1">
+                  Passengers
+                </label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={travellers}
+                  onChange={(e) => setTravellers(Number(e.target.value) || 1)}
+                />
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3.5 items-end">
+              <div>
+                <label className="block text-xs font-medium text-[#75675A] mb-1">
+                  Preferred Class
+                </label>
+                <Select
+                  value={preferredClass}
+                  onChange={(e) => setPreferredClass(e.target.value)}
+                >
+                  <option value="SL">Sleeper (SL)</option>
+                  <option value="3A">AC 3 Tier (3A)</option>
+                  <option value="2A">AC 2 Tier (2A)</option>
+                  <option value="1A">First AC (1A)</option>
+                  <option value="CC">Chair Car (CC)</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#75675A] mb-1">
+                  Max Total Budget (₹ optional)
+                </label>
+                <Input
+                  type="number"
+                  min={200}
+                  step={100}
+                  placeholder="No limit"
+                  value={maxBudget}
+                  onChange={(e) => setMaxBudget(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#75675A] mb-1">
+                  Departure Window
+                </label>
+                <Select
+                  value={preferredDepTime}
+                  onChange={(e) => setPreferredDepTime(e.target.value)}
+                >
+                  <option value="any">Any time</option>
+                  <option value="morning">Morning (05:00–11:59)</option>
+                  <option value="afternoon">Afternoon (12:00–16:59)</option>
+                  <option value="evening">Evening (17:00–20:59)</option>
+                  <option value="night">Night (21:00–04:59)</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#75675A] mb-1">
+                  Journey Type
+                </label>
+                <Select
+                  value={journeyType}
+                  onChange={(e) =>
+                    setJourneyType(e.target.value as "all" | "direct" | "connecting")
+                  }
+                >
+                  <option value="all">Direct & Connecting</option>
+                  <option value="direct">Direct only</option>
+                  <option value="connecting">Connecting only</option>
+                </Select>
+              </div>
+              <Button type="submit" variant="primary" disabled={loading} className="w-full">
+                <Train className="h-4 w-4" />
+                {loading ? "Searching Date..." : "Discover Trains"}
+              </Button>
+            </div>
+          </form>
+
+          {/* Sort & Filter Bar */}
+          <div className="flex flex-wrap items-center gap-2 mt-5 pt-4 border-t border-[#E6DDCF]">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-[#75675A] mr-1">
+              <Filter className="h-3.5 w-3.5 text-[#A77B55]" /> Sort:
+            </div>
+            {[
+              { key: "recommended", label: "Recommended" },
+              { key: "lowest_fare", label: "Lowest Fare" },
+              { key: "departure_time", label: "Departure" },
+              { key: "arrival_time", label: "Arrival" },
+              { key: "duration", label: "Duration" },
+              { key: "fewest_transfers", label: "Fewest Transfers" },
+            ].map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  setSortBy(opt.key);
+                  if (journeys.length > 0) handleSearch(undefined, opt.key);
+                }}
+                className={`px-3 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
+                  sortBy === opt.key
+                    ? "bg-[#30251F] text-[#FFFCF5] border-[#30251F]"
+                    : "bg-[#FFFCF5] text-[#75675A] border-[#D5C5AA] hover:border-[#A77B55]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+
+            <div className="ml-auto flex items-center gap-2 text-xs">
+              <span className="text-[#75675A]">Max Transfers:</span>
+              <Select
+                value={maxTransfers}
+                onChange={(e) => setMaxTransfers(e.target.value)}
+                className="w-28 py-1.5 text-xs"
+              >
+                <option value="all">Any</option>
+                <option value="0">Direct (0)</option>
+                <option value="1">Up to 1</option>
+              </Select>
+            </div>
+          </div>
+        </Card>
+
+        {error && <StatusNotice type="error" message={error} />}
+        {toast && <StatusNotice type="success" message={toast} />}
+
+        {searchMeta && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#75675A] px-1">
+            <span>
+              Provider: <strong className="text-[#30251F]">{searchMeta.data_source}</strong>
+              {searchMeta.travel_weekday ? ` · Operating day: ${searchMeta.travel_weekday}` : ""}
+            </span>
+            {searchMeta.last_updated && (
+              <span>
+                Last updated: {new Date(searchMeta.last_updated).toLocaleString()}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Results */}
+        <div className="space-y-3.5">
+          {journeys.length === 0 && !loading && (
+            <Card className="p-10 text-center space-y-2">
+              <p className="font-editorial text-2xl text-[#30251F]">
+                {searchMeta ? "No trains matched those filters" : "Discover date-specific trains"}
+              </p>
+              <p className="text-sm text-[#75675A]">
+                {searchMeta
+                  ? "Try relaxing your departure window, transfer limit, or budget cap."
+                  : "Enter origin, destination, and date above, then click Discover Trains."}
+              </p>
+            </Card>
+          )}
+
+          {journeys.map((j) => {
+            const isCompared = compareIds.includes(j.id);
+            const isLive = Boolean(j.is_live);
+            return (
+              <Card
+                key={j.id}
+                className="p-6 hover:border-[#A77B55] transition-colors"
+              >
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="espresso" className="tabular-nums">
+                        {formatServiceCode(j.train_number, "train")}
+                      </Badge>
+                      <h3 className="type-card-heading text-[#30251F]">
+                        {j.train_name}
+                      </h3>
+                      <Badge variant={isLive ? "olive" : "amber"}>
+                        {isLive ? "LIVE PROVIDER" : "DEMO MODE"}
+                      </Badge>
+                      {j.delay_risk === "high" && (
+                        <Badge variant="rose">
+                          <ShieldAlert className="h-3 w-3" /> Tight {j.transfer_buffer_mins}m buffer
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#75675A]">
+                      {j.origin_station} <ArrowRight className="inline h-3 w-3 mx-1" />{" "}
+                      {j.destination_station} · Via {j.via}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#75675A]">
+                      {j.running_days && j.running_days.length > 0 && (
+                        <span>
+                          Runs: <strong className="text-[#30251F]">{j.running_days.join(", ")}</strong>
+                        </span>
+                      )}
+                      {j.available_classes && j.available_classes.length > 0 && (
+                        <span>
+                          · Classes:{" "}
+                          <strong className="text-[#30251F]">{j.available_classes.join(", ")}</strong>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {j.highlights.map((h) => (
+                        <Badge key={h} variant="olive" className="text-[11px]">
+                          {h}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:flex sm:items-center gap-6 text-sm tabular-nums">
+                    <div>
+                      <p className="font-medium text-[#30251F]">
+                        {formatScheduleRange(j.departure_time, j.arrival_time)}
+                      </p>
+                      <p className="text-xs text-[#75675A] flex items-center gap-1 mt-0.5">
+                        <Clock className="h-3 w-3 text-[#A77B55]" /> {j.duration_label} ·{" "}
+                        {formatStopsOrTransfers(j.transfers, "train")}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="type-metric text-2xl sm:text-[26px] text-[#30251F]">
+                        {j.total_fare !== null ? formatINR(j.total_fare) : "Unavailable"}
+                      </p>
+                      <p className="text-[11px] text-[#75675A]">
+                        {j.fare_per_person !== null
+                          ? `${formatINR(j.fare_per_person)}/pax (${j.selected_class})`
+                          : "Fare unavailable"}
+                      </p>
+                      <p className="text-[11px] text-[#8D613A]">
+                        {j.availability_status || j.availability}
+                      </p>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant={isCompared ? "primary" : "outline"}
+                        onClick={() => toggleCompare(j.id)}
+                      >
+                        {isCompared && <Check className="h-3.5 w-3.5" />}
+                        {isCompared ? "Comparing" : "Compare"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={savingId === j.id}
+                        onClick={() => handleSelectJourney(j)}
+                      >
+                        <BookmarkCheck className="h-3.5 w-3.5" />
+                        {savingId === j.id ? "Saving..." : "Select & Save"}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+
+        {/* Comparison Table */}
+        {compared.length >= 2 && (
+          <Card>
+            <CardContent className="p-6 overflow-x-auto space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <SectionLabel>Option Comparison</SectionLabel>
+                  <h3 className="font-editorial text-2xl text-[#30251F] mt-1">
+                    Side-by-Side Corridor Matrix
+                  </h3>
+                </div>
+                <Link
+                  href={`/planner?origin=${encodeURIComponent(source)}&destination=${encodeURIComponent(destination)}&date=${encodeURIComponent(travelDate)}&travellers=${travellers}`}
+                  className="text-xs font-medium text-[#A77B55] hover:text-[#30251F]"
+                >
+                  Compare against Flights in AI Planner →
+                </Link>
+              </div>
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="border-b border-[#E6DDCF] text-xs text-[#75675A]">
+                    <th className="py-2.5 pr-4 font-medium">Train</th>
+                    <th className="py-2.5 pr-4 font-medium">Schedule</th>
+                    <th className="py-2.5 pr-4 font-medium">Duration</th>
+                    <th className="py-2.5 pr-4 font-medium">Transfers</th>
+                    <th className="py-2.5 pr-4 font-medium">Availability</th>
+                    <th className="py-2.5 pr-4 font-medium">Total Fare ({travellers} pax)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {compared.map((c) => (
+                    <tr key={c.id} className="border-b border-[#E6DDCF]/60">
+                      <td className="py-3 pr-4 font-medium text-[#30251F]">
+                        {c.train_name}{" "}
+                        <span className="text-xs font-normal text-[#75675A]">
+                          ({formatServiceCode(c.train_number, "train")})
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4 text-[#75675A]">
+                        {formatScheduleRange(c.departure_time, c.arrival_time)}
+                      </td>
+                      <td className="py-3 pr-4 text-[#75675A]">{c.duration_label}</td>
+                      <td className="py-3 pr-4 text-[#75675A]">
+                        {formatStopsOrTransfers(c.transfers, "train")}
+                      </td>
+                      <td className="py-3 pr-4 text-[#8D613A] text-xs">
+                        {c.availability_status || c.availability}
+                      </td>
+                      <td className="py-3 pr-4 font-medium text-[#30251F]">
+                        {c.total_fare !== null ? formatINR(c.total_fare) : "Unavailable"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+    </AppShell>
+  );
+}
