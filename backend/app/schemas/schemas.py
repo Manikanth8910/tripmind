@@ -488,3 +488,27 @@ class InferredTraitActionRequest(BaseModel):
     trait_key: str = Field(min_length=2, max_length=120)
     action: Literal["confirm", "correct", "dismiss"]
     corrected_value: Optional[str] = Field(default=None, max_length=300)
+
+
+class SharedMemoryCreateRequest(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    destination: str = Field(min_length=2, max_length=150)
+    permission_scope: list[str] = Field(
+        default_factory=lambda: ["attractions", "stays", "food", "tips"]
+    )
+    highlights: list[str] = Field(default_factory=list)
+    stay_tips: list[str] = Field(default_factory=list)
+    restaurant_tips: list[str] = Field(default_factory=list)
+    practical_tips: list[str] = Field(default_factory=list)
+    estimated_actual_budget: Optional[float] = Field(default=None, gt=0)
+    trip_id: Optional[int] = None
+
+
+class ItineraryCopilotRequest(BaseModel):
+    instruction: str = Field(min_length=3, max_length=400)
+
+
+class ProactiveAlertApplyRequest(BaseModel):
+    alert_id: str = Field(min_length=2, max_length=100)
+    disruption_type: str = Field(min_length=2, max_length=80)
+    affected_day: int = Field(default=1, ge=1, le=30)

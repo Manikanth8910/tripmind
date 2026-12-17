@@ -101,9 +101,29 @@ class HindsightMemoryService:
         self._last_error: Optional[str] = None
         self._last_live_check_ok: Optional[bool] = None
         self._last_live_check_at: Optional[str] = None
+        self._ensured_banks: set[str] = set()
 
     def bank_id_for_user(self, user_id: int) -> str:
         return f"tripmind_user_{user_id}"
+
+    def _ensure_bank(self, client: Any, bank_id: str, user_id: int, force: bool = False) -> None:
+        if not force and bank_id in self._ensured_banks:
+            return
+        client.create_bank(
+            bank_id=bank_id,
+            name=f"TripMind Traveller {user_id}",
+            reflect_mission=(
+                "Learn personal travel preferences, budget sensitivities, transport trade-offs, "
+                "preferred departure windows, and recovery behaviour with clear evidence."
+            ),
+        )
+        self._ensured_banks.add(bank_id)
+
+    @staticmethod
+    def _normalize_stem(text: str) -> str:
+        base = (text or "").split(" | When:")[0].split(" | Involving:")[0]
+        base = re.sub(r"[^a-z0-9\s]", " ", base.lower())
+        return re.sub(r"\s+", " ", base).strip()
 
     def _get_live_client(self) -> Optional[Hindsight]:
         if not settings.HINDSIGHT_API_KEY or not settings.HINDSIGHT_BASE_URL:
@@ -248,14 +268,7 @@ class HindsightMemoryService:
         if client is not None:
             try:
                 def _do_retain():
-                    client.create_bank(
-                        bank_id=bank_id,
-                        name=f"TripMind Traveller {user_id}",
-                        reflect_mission=(
-                            "Learn personal travel preferences, budget sensitivities, transport trade-offs, "
-                            "preferred departure windows, and recovery behaviour with clear evidence."
-                        ),
-                    )
+                    self._ensure_bank(client, bank_id, user_id)
                     meta_str = {str(k): str(v) for k, v in (metadata or {}).items()}
                     return client.retain(
                         bank_id=bank_id,
@@ -401,18 +414,33 @@ class HindsightMemoryService:
         client = self._get_live_client()
         if client is not None:
             try:
-                resp = _run_safely(
-                    lambda: client.recall(
-                        bank_id=bank_id,
-                        query=query,
-                        budget="mid",
-                        tags=tags or None,
-                    )
-                )
+                def _do_recall():
+                    try:
+                        return client.recall(
+                            bank_id=bank_id,
+                            query=query,
+                            budget="mid",
+                            tags=tags or None,
+                        )
+                    except Exception as exc_inner:
+                        msg_in = str(exc_inner).lower()
+                        if "404" in msg_in or "not found" in msg_in:
+                            self._ensure_bank(client, bank_id, user_id, force=True)
+                            return client.recall(
+                                bank_id=bank_id,
+                                query=query,
+                                budget="mid",
+                                tags=tags or None,
+                            )
+                        raise
+
+                resp = _run_safely(_do_recall)
                 raw_results = getattr(resp, "results", None)
                 if raw_results is None or not isinstance(raw_results, list):
                     raise ValueError("Invalid response payload from Hindsight recall")
 
+                seen_remote_stems: list[set[str]] = []
+                remote_quota = max(2, limit - min(4, len([r for r in local_records if not r.is_dismissed and r.confidence_type != "outdated"])))
                 for item in raw_results:
                     doc_id = getattr(item, "document_id", None)
                     text = getattr(item, "text", None) or str(item)
@@ -420,6 +448,21 @@ class HindsightMemoryService:
                         continue
                     if _content_hash(user_id, text.split(" | When:")[0]) in dismissed_hashes:
                         continue
+                    norm_stem = self._normalize_stem(text)
+                    stem_tokens = {tok for tok in norm_stem.split() if len(tok) > 2}
+                    # Deduplicate near-identical semantic chunks so one repeated fact cannot crowd out other signals
+                    is_dup_remote = False
+                    if stem_tokens:
+                        for prev_tokens in seen_remote_stems:
+                            overlap = len(stem_tokens & prev_tokens) / max(1, len(stem_tokens | prev_tokens))
+                            if overlap >= 0.72:
+                                is_dup_remote = True
+                                break
+                    if is_dup_remote:
+                        continue
+                    if stem_tokens:
+                        seen_remote_stems.append(stem_tokens)
+
                     matched = by_doc_id.get(doc_id) if doc_id else None
                     item_tags = list(getattr(item, "tags", None) or (matched.tags if matched else []) or [])
                     recalled_items.append(
@@ -443,7 +486,7 @@ class HindsightMemoryService:
                             ),
                         }
                     )
-                    if len(recalled_items) >= limit:
+                    if len(recalled_items) >= remote_quota:
                         break
                 source_mode = "live_hindsight"
                 live_connected = True
@@ -464,17 +507,16 @@ class HindsightMemoryService:
                 for item in recalled_items:
                     item["fallback_reason"] = live_error
 
-        # Merge any high-confidence local confirmed/observed memories not yet returned (e.g. saved while live API was offline or newly added feedback)
-        seen_contents = {re.sub(r"\s+", " ", (m.get("content") or "").split(" | When:")[0].strip().lower()) for m in recalled_items}
-        if len(recalled_items) < limit:
-            local_fallback = self._demo_recall(db, user_id, query, tags=tags, limit=limit)
-            for item in local_fallback:
-                norm = re.sub(r"\s+", " ", (item.get("content") or "").strip().lower())
-                if norm not in seen_contents:
-                    seen_contents.add(norm)
-                    recalled_items.append(item)
-                    if len(recalled_items) >= limit:
-                        break
+        # Merge active non-dismissed local confirmed/observed memories not already represented (prevents stale/asynchronous indexing loss)
+        seen_contents = {self._normalize_stem(m.get("content") or "") for m in recalled_items}
+        local_candidates = self._demo_recall(db, user_id, query, tags=tags, limit=max(limit, 12))
+        for item in local_candidates:
+            norm = self._normalize_stem(item.get("content") or "")
+            if norm and norm not in seen_contents:
+                seen_contents.add(norm)
+                recalled_items.append(item)
+                if len(recalled_items) >= max(limit, 12):
+                    break
 
         db.add(
             LearningEvent(
@@ -618,15 +660,29 @@ class HindsightMemoryService:
         client = self._get_live_client()
         if client is not None:
             try:
-                resp = _run_safely(
-                    lambda: client.reflect(
-                        bank_id=bank_id,
-                        query=query,
-                        budget="low",
-                        context=context,
-                        include_facts=True,
-                    )
-                )
+                def _do_reflect():
+                    try:
+                        return client.reflect(
+                            bank_id=bank_id,
+                            query=query,
+                            budget="low",
+                            context=context,
+                            include_facts=True,
+                        )
+                    except Exception as exc_inner:
+                        msg_in = str(exc_inner).lower()
+                        if "404" in msg_in or "not found" in msg_in:
+                            self._ensure_bank(client, bank_id, user_id, force=True)
+                            return client.reflect(
+                                bank_id=bank_id,
+                                query=query,
+                                budget="low",
+                                context=context,
+                                include_facts=True,
+                            )
+                        raise
+
+                resp = _run_safely(_do_reflect)
                 text_val = getattr(resp, "text", None)
                 if text_val:
                     synthesis = str(text_val)

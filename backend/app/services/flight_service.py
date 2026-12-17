@@ -27,6 +27,16 @@ AIRPORT_BY_IATA = {
     "DEL": "Indira Gandhi Intl Airport (DEL)",
     "BOM": "Chhatrapati Shivaji Maharaj Intl Airport (BOM)",
     "CCU": "Netaji Subhas Chandra Bose Intl Airport (CCU)",
+    "TRV": "Thiruvananthapuram Intl Airport (TRV)",
+    "VTZ": "Visakhapatnam Airport (VTZ)",
+    "IXM": "Madurai Airport (IXM)",
+    "IXC": "Chandigarh Intl Airport (IXC)",
+    "IXB": "Bagdogra Airport (IXB)",
+    "DED": "Jolly Grant Dehradun Airport (DED)",
+    "CCJ": "Calicut Intl Airport (CCJ)",
+    "VNS": "Lal Bahadur Shastri Airport (VNS)",
+    "SHL": "Shillong Airport (SHL)",
+    "TVC": "Thiruvananthapuram Central Area (TRV)",
 }
 
 CABIN_MULTIPLIER = {
@@ -126,16 +136,27 @@ CURATED_DEMO_FLIGHTS: dict[tuple[str, str], list[dict[str, Any]]] = {
 
 
 def resolve_airport_code(city_or_code: str) -> tuple[str, str]:
+    from app.services.seed_data import CITY_COORDINATES
+
     clean = city_or_code.strip()
     if len(clean) == 3 and clean.isalpha():
         code = clean.upper()
-        return code, AIRPORT_BY_IATA.get(code, f"{code} Airport")
+        if code in AIRPORT_BY_IATA:
+            return code, AIRPORT_BY_IATA[code]
     city = lookup_city(clean)
     if city and city.get("airport"):
         code = city["airport"]
         return code, city.get("airport_name") or AIRPORT_BY_IATA.get(code, code)
-    code = re.sub(r"[^A-Za-z]", "", clean).upper()[:3] or "IND"
-    return code, f"{clean.title()} Airport ({code})"
+
+    # Check partial token match in seeded CITY_COORDINATES before inventing a synthetic code
+    low = clean.lower()
+    for ckey, cinfo in CITY_COORDINATES.items():
+        if ckey in low or low in ckey:
+            code = cinfo.get("airport", "BLR")
+            return code, cinfo.get("airport_name") or AIRPORT_BY_IATA.get(code, code)
+
+    code = re.sub(r"[^A-Za-z]", "", clean).upper()[:3] or "BLR"
+    return code, f"Nearest Regional Airport ({clean.title()})"
 
 
 def _parse_iso_duration_mins(iso_dur: str) -> int:

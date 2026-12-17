@@ -160,3 +160,39 @@ body {
     scroll-behavior: auto;
   }
 }
+
+.print-only-block {
+  display: none;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  body.pocket-pass-open > *:not(.pocket-pass-portal-root) {
+    display: none !important;
+  }
+  .pocket-pass-portal-root {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    backdrop-filter: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-block {
+    display: block !important;
+  }
+  .print-pass-surface {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: 1px solid #d5c5aa !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+}

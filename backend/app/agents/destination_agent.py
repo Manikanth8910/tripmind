@@ -128,9 +128,15 @@ class DestinationAgent:
 
         dest = (
             db.query(Destination)
-            .filter(Destination.name.ilike(f"%{destination_name.strip()}%"))
+            .filter(Destination.name.ilike(destination_name.strip()))
             .first()
         )
+        if dest is None:
+            dest = (
+                db.query(Destination)
+                .filter(Destination.name.ilike(f"%{destination_name.strip()}%"))
+                .first()
+            )
         if dest is None or force_refresh:
             return destination_research_service.research_destination(
                 db=db,
@@ -295,6 +301,8 @@ class DestinationAgent:
         category: Optional[str] = None,
         search: Optional[str] = None,
         quick_filter: Optional[str] = None,
+        accessibility_only: bool = False,
+        include_live_research: bool = True,
     ) -> dict[str, Any]:
         profile = user.profile if user else None
         eff_origin = (origin or (user.home_city if user and user.home_city else "Hyderabad")).strip()
@@ -434,6 +442,15 @@ class DestinationAgent:
                 "family_friendly": bool(meta.get("family_friendly", True)),
                 "nearest_railway_station": d.nearest_railway_station,
                 "station_code": d.station_code,
+                "accessibility_friendly": bool(meta.get("family_friendly", True) and not any("trek" in str(a.get("description", "")).lower() for a in (d.attractions or [])[:2])),
+                "explainability": {
+                    "budget_fit": f"Est. ₹{int(est_per_person):,}/person vs ₹{int(eff_budget_pp):,} target ({'Fits budget' if fits_budget else 'Over target'})",
+                    "distance_summary": f"~{int(dist_km or 0)} km from {eff_origin}" if dist_km is not None else "Distance available on selection",
+                    "preference_match": f"Matched interests: {', '.join(interest_hits[:3])}" if interest_hits else "Matched general editorial mix",
+                    "historical_feedback": "Shaped by your recalled Hindsight memories" if any("hindsight" in r.lower() or "retained" in r.lower() for r in reasons) else "No prior memories applied yet",
+                    "data_freshness": "Curated Atlas + live weather/Hindsight scoring",
+                },
+                "is_live_researched": False,
                 "attractions": d.attractions or [],
                 "hidden_gems": d.hidden_gems or [],
                 "restaurants": d.restaurants or [],
@@ -449,6 +466,8 @@ class DestinationAgent:
                 "reasons": reasons,
             }
 
+            if accessibility_only and not item["accessibility_friendly"]:
+                continue
             if quick_filter == "within_budget" and not item["fits_budget"]:
                 continue
             if quick_filter == "weekend" and not item["is_weekend_getaway"]:
@@ -463,6 +482,96 @@ class DestinationAgent:
                 continue
 
             enriched.append(item)
+
+        # If user searched for a city/place outside the 10 seeded presets (e.g. Varkala, Araku, Shimla), synthesize live Atlas card
+        if (
+            search
+            and len(search.strip()) >= 3
+            and not enriched
+            and include_live_research
+            and not quick_filter
+        ):
+            q_clean = search.strip()
+            try:
+                res_data = destination_research_service.research_destination(
+                    db=db,
+                    destination_name=q_clean,
+                    interests=user_interests,
+                    budget_per_person=eff_budget_pp,
+                    days=eff_days,
+                    travellers_count=eff_travellers,
+                    travel_date=travel_date,
+                    accessibility_requirements="step-free easy access" if accessibility_only else "",
+                    memory_signals=mem_signals,
+                )
+                r_lat = float(res_data.get("latitude") or 20.59)
+                r_lon = float(res_data.get("longitude") or 78.96)
+                r_dist = haversine_km(origin_geo["lat"], origin_geo["lon"], r_lat, r_lon) if origin_geo else None
+                r_daily = float(res_data.get("avg_daily_budget_inr") or 3000)
+                r_transit = round(950 + (r_dist or 550) * 1.65, 0)
+                r_est_pp = round(r_transit * 2 + r_daily * eff_days, 2)
+                r_fits = r_est_pp <= eff_budget_pp
+                attr_list = res_data.get("attractions") or res_data.get("spots_ranked") or []
+                gems_list = res_data.get("hidden_gems") or []
+                r_cats = list(dict.fromkeys(
+                    [str(a.get("category") or "nature").replace("_", " ").title() for a in attr_list[:5]]
+                    or ["Nature", "Cultural", "Discovery"]
+                ))
+                r_reasons = [
+                    f"Live Atlas research for {res_data.get('name', q_clean.title())} ({len(attr_list)} verified attractions)",
+                    f"Fits estimated budget (~₹{int(r_est_pp):,}/person for {eff_days}D)" if r_fits else f"Est. ~₹{int(r_est_pp):,}/person for {eff_days}D",
+                ]
+                raw_ov = (res_data.get("overview") or f"Live researched destination guide for {q_clean.title()}").strip()
+                tagline_clean = raw_ov if len(raw_ov) <= 115 else f"{raw_ov[:115].rsplit(' ', 1)[0].rstrip(' ,;:-')}..."
+                enriched.append(
+                    {
+                        "id": -abs(hash(q_clean.lower()) % 100000 + 1),
+                        "slug": res_data.get("slug") or q_clean.lower().replace(" ", "-"),
+                        "name": res_data.get("name") or q_clean.title(),
+                        "state": res_data.get("state") or "India",
+                        "country": res_data.get("country") or "India",
+                        "tagline": tagline_clean,
+                        "overview": res_data.get("overview") or "",
+                        "image_url": res_data.get("image_url") or "https://images.unsplash.com/photo-1501785888041-af3ef285b470?auto=format&fit=crop&w=1200&q=80",
+                        "latitude": r_lat,
+                        "longitude": r_lon,
+                        "categories": r_cats,
+                        "best_time_to_visit": res_data.get("best_time_to_visit") or "October to March",
+                        "recommended_duration": res_data.get("recommended_duration") or f"{eff_days} days",
+                        "avg_daily_budget_inr": r_daily,
+                        "estimated_per_person_budget_inr": r_est_pp,
+                        "estimated_trip_budget_inr": round(r_est_pp * eff_travellers, 2),
+                        "budget_label": "Estimated budget (live Atlas research + transit allowance)",
+                        "fits_budget": r_fits,
+                        "distance_from_origin_km": r_dist,
+                        "is_weekend_getaway": bool(r_dist is not None and r_dist <= 650),
+                        "family_friendly": True,
+                        "accessibility_friendly": True,
+                        "nearest_railway_station": res_data.get("nearest_railway_station") or f"{q_clean.title()} Station",
+                        "station_code": res_data.get("station_code") or q_clean[:3].upper(),
+                        "attractions": attr_list,
+                        "hidden_gems": gems_list,
+                        "restaurants": res_data.get("restaurants") or [],
+                        "local_experiences": res_data.get("local_experiences") or [],
+                        "local_transportation": res_data.get("local_transportation") or [],
+                        "accommodation_suggestions": res_data.get("accommodation_suggestions") or [],
+                        "weather_summary": res_data.get("weather_summary") or {},
+                        "match_score": 88.0 if r_fits else 76.0,
+                        "recommendation_reason": " · ".join(r_reasons),
+                        "reasons": r_reasons,
+                        "is_live_researched": True,
+                        "provider_status": res_data.get("provider_status") or [],
+                        "explainability": {
+                            "budget_fit": f"Est. ₹{int(r_est_pp):,}/person vs ₹{int(eff_budget_pp):,} target",
+                            "distance_summary": f"~{int(r_dist or 0)} km from {eff_origin}" if r_dist is not None else "Live coordinates resolved",
+                            "preference_match": f"Ranked {len(attr_list)} attractions from live Wikimedia/Wikidata guides",
+                            "historical_feedback": "Hindsight signals applied" if recalled_memories else "Fresh live discovery",
+                            "data_freshness": "Live Wikivoyage / Wikidata / OpenWeather research",
+                        },
+                    }
+                )
+            except Exception:
+                pass
 
         enriched.sort(key=lambda x: x["match_score"], reverse=True)
 

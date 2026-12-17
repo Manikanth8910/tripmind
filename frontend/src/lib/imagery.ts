@@ -2,11 +2,15 @@ export const DESTINATION_IMAGES: Record<string, string> = {
   ooty: "https://images.unsplash.com/photo-1589136777351-fdc9c9cab193?auto=format&fit=crop&w=1400&q=80",
   jaipur: "https://images.unsplash.com/photo-1477587458883-47145ed94245?auto=format&fit=crop&w=1400&q=80",
   goa: "https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?auto=format&fit=crop&w=1400&q=80",
-  munnar: "https://images.unsplash.com/photo-1602216056096-3b40cc0c9944?auto=format&fit=crop&w=1400&q=80",
+  munnar: "https://images.unsplash.com/photo-1491497895121-1334fc14d8c9?auto=format&fit=crop&w=1400&q=80",
   manali: "https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?auto=format&fit=crop&w=1400&q=80",
   hampi: "https://images.unsplash.com/photo-1587474260584-136574528ed5?auto=format&fit=crop&w=1400&q=80",
-  udaipur: "https://images.unsplash.com/photo-1599661046289-e31897846e41?auto=format&fit=crop&w=1400&q=80",
+  udaipur: "https://images.unsplash.com/photo-1571586474585-eb06b013a79d?auto=format&fit=crop&w=1400&q=80",
   pondicherry: "https://images.unsplash.com/photo-1582510003544-4d00b7f74220?auto=format&fit=crop&w=1400&q=80",
+  mysore: "https://images.unsplash.com/photo-1659126574791-13313aa424bd?auto=format&fit=crop&w=1400&q=80",
+  coorg: "https://images.unsplash.com/photo-1596895111956-bf1cf0599ce5?auto=format&fit=crop&w=1400&q=80",
+  varkala: "https://images.unsplash.com/photo-1610817201767-793a9130ce07?auto=format&fit=crop&w=1400&q=80",
+  araku: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1400&q=80",
 };
 
 export const EDITORIAL_IMAGERY = {

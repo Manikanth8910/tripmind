@@ -41,6 +41,22 @@ interface RecoveryPlan {
   convenience_score: number;
   transfers_count: number;
   preference_match_score: number;
+  weighted_score?: number;
+  feasible?: boolean;
+  within_budget?: boolean;
+  budget_guard_reason?: string | null;
+  score_breakdown?: {
+    formula?: string;
+    weighted_score?: number;
+    time_suitability?: number;
+    budget_suitability?: number;
+    convenience?: number;
+    preference_match?: number;
+    within_budget?: boolean;
+    feasible?: boolean;
+    hard_budget_cap?: number | null;
+    projected_total_spend?: number | null;
+  };
   itinerary_impact?: string;
   actions?: Array<{ type: string; detail: string }>;
   memory_reasons: string[];
@@ -435,7 +451,7 @@ function RescueContent() {
                           }`}
                         >
                           <div className="space-y-1.5">
-                            <div className="flex flex-wrap gap-1">
+                            <div className="flex flex-wrap gap-1 items-center">
                               {plan.is_recommended && (
                                 <Badge variant="bronze" className="text-[10px]">
                                   Recommended
@@ -444,6 +460,16 @@ function RescueContent() {
                               {plan.is_selected && (
                                 <Badge variant="olive" className="text-[10px]">
                                   Selected
+                                </Badge>
+                              )}
+                              {typeof plan.weighted_score === "number" && (
+                                <Badge variant="espresso" className="text-[10px]">
+                                  S = {plan.weighted_score}
+                                </Badge>
+                              )}
+                              {plan.within_budget === false && (
+                                <Badge variant="amber" className="text-[10px]">
+                                  Budget Cap Exceeded
                                 </Badge>
                               )}
                             </div>
@@ -460,25 +486,36 @@ function RescueContent() {
                                   : `+${plan.time_impact_mins}m`}
                               </span>
                             </div>
+                            {plan.budget_guard_reason && (
+                              <p className="text-[11px] text-[#8F4133] bg-[#F8EAE6] border border-[#E6B8AE] p-2 rounded-lg">
+                                {plan.budget_guard_reason}
+                              </p>
+                            )}
                             {showMatrix && (
                               <div className="space-y-2 pt-2 border-t border-[#E6DDCF]">
-                                <div className="grid grid-cols-3 gap-1.5 text-center text-[11px]">
-                                  <div className="p-2 rounded-lg bg-[#F1EBDD]/70">
-                                    <span className="text-[#75675A] block">Convenience</span>
+                                <div className="grid grid-cols-4 gap-1 text-center text-[11px]">
+                                  <div className="p-1.5 rounded-lg bg-[#F1EBDD]/70">
+                                    <span className="text-[#75675A] block">Time (35%)</span>
+                                    <span className="font-medium text-[#30251F]">
+                                      {plan.score_breakdown?.time_suitability ?? "-"}%
+                                    </span>
+                                  </div>
+                                  <div className="p-1.5 rounded-lg bg-[#F1EBDD]/70">
+                                    <span className="text-[#75675A] block">Budget (30%)</span>
+                                    <span className="font-medium text-[#30251F]">
+                                      {plan.score_breakdown?.budget_suitability ?? "-"}%
+                                    </span>
+                                  </div>
+                                  <div className="p-1.5 rounded-lg bg-[#F1EBDD]/70">
+                                    <span className="text-[#75675A] block">Ease (20%)</span>
                                     <span className="font-medium text-[#5B6647]">
                                       {plan.convenience_score}%
                                     </span>
                                   </div>
-                                  <div className="p-2 rounded-lg bg-[#F1EBDD]/70">
-                                    <span className="text-[#75675A] block">Twin Fit</span>
+                                  <div className="p-1.5 rounded-lg bg-[#F1EBDD]/70">
+                                    <span className="text-[#75675A] block">Twin (15%)</span>
                                     <span className="font-medium text-[#A77B55]">
                                       {plan.preference_match_score}%
-                                    </span>
-                                  </div>
-                                  <div className="p-2 rounded-lg bg-[#F1EBDD]/70">
-                                    <span className="text-[#75675A] block">Transfers</span>
-                                    <span className="font-medium text-[#30251F]">
-                                      {plan.transfers_count}
                                     </span>
                                   </div>
                                 </div>

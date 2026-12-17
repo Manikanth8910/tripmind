@@ -25,6 +25,10 @@ def _seed_initial_data():
                 merged_cats = list(dict.fromkeys([*(existing.categories or []), *(dest_data.get("categories") or [])]))
                 if merged_cats != (existing.categories or []):
                     existing.categories = merged_cats
+                if dest_data.get("image_url") and existing.image_url != dest_data["image_url"]:
+                    existing.image_url = dest_data["image_url"]
+                if dest_data.get("gallery_urls") and existing.gallery_urls != dest_data["gallery_urls"]:
+                    existing.gallery_urls = dest_data["gallery_urls"]
 
         # Seed a convenient demo account for immediate testing if not present
         demo_email = "demo@tripmind.ai"

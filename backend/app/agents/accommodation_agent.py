@@ -114,18 +114,44 @@ class AccommodationAgent:
 
         ranked.sort(key=lambda x: x["agent_score"], reverse=True)
 
+        # Ensure budget_stay, best_overall_stay, and comfort_stay are distinct properties when >= 3 options exist
         by_tier: dict[str, Any] = {}
-        for tier in ("budget", "balanced", "comfort"):
-            tier_matches = [s for s in ranked if s.get("tier") == tier]
-            if tier_matches:
-                by_tier[tier] = tier_matches[0]
-            elif ranked:
-                by_tier[tier] = ranked[0]
+        used_names: set[str] = set()
+
+        def _pick_distinct(candidates: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+            for c in candidates:
+                cname = (c.get("name") or "").strip().lower()
+                if cname and cname not in used_names:
+                    used_names.add(cname)
+                    return c
+            return candidates[0] if candidates else None
+
+        budget_cands = [s for s in ranked if s.get("tier") == "budget"] or sorted(ranked, key=lambda x: x["price_per_night"])
+        comfort_cands = [s for s in ranked if s.get("tier") == "comfort"] or sorted(ranked, key=lambda x: (-x["rating"], -x["price_per_night"]))
+        balanced_cands = [s for s in ranked if s.get("tier") == "balanced"] or [s for s in ranked if s.get("within_budget", True)] or ranked
+
+        by_tier["budget"] = _pick_distinct(budget_cands)
+        by_tier["balanced"] = _pick_distinct(balanced_cands)
+        by_tier["comfort"] = _pick_distinct(comfort_cands)
 
         best_overall = (
-            next((s for s in ranked if s.get("within_budget", True)), None)
+            by_tier.get("balanced")
+            or next((s for s in ranked if s.get("within_budget", True) and (s.get("name") or "").strip().lower() not in used_names), None)
             or (ranked[0] if ranked else None)
         )
+
+        # Annotate transparent accessibility metadata on each option
+        for s in ranked:
+            amenities_l = " ".join(str(a).lower() for a in (s.get("amenities") or []))
+            dist_a = float(s.get("distance_from_attractions_km") or 2.0)
+            acc_tags: list[str] = []
+            if any(k in amenities_l for k in ("elevator", "lift", "wheelchair", "ground", "accessible")):
+                acc_tags.append("Step-free access noted")
+            elif dist_a <= 1.0:
+                acc_tags.append("Central flat/walkable hub")
+            else:
+                acc_tags.append("Standard access (verify elevator/ramps)")
+            s.setdefault("accessibility_notes", acc_tags)
 
         return {
             "recommended": ranked[0] if ranked else None,

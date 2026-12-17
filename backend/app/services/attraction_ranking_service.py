@@ -62,12 +62,18 @@ class AttractionRankingService:
             if attr.get("review_count") and int(attr["review_count"]) > 100:
                 pop_score += 8.0
                 pop_factors.append(f"+8 high review volume ({attr['review_count']:,} reviews)")
+            if attr.get("section", "").lower() in {"see", "do"}:
+                pop_score += 8.0
+                pop_factors.append("+8 featured in primary Wikivoyage sightseeing guide")
             if attr.get("section", "").lower() in {"see", "do"} and any(
-                kw in desc_l for kw in ("major attraction", "famous", "highest", "popular", "well-known", "oldest", "widely known")
+                kw in desc_l for kw in ("major attraction", "famous", "highest", "popular", "well-known", "oldest", "widely known", "beach", "cliff", "tunnel", "fort", "waterfalls", "caves")
             ):
                 pop_score += 14.0
                 pop_factors.append("+14 flagship regional landmark prominence")
-            if cat in {"waterfall", "historical", "viewpoint", "local_experience", "adventure"}:
+            if dist_km is not None and dist_km > 15 and attr.get("section", "").lower() not in {"see", "do"}:
+                pop_score -= 10.0
+                pop_factors.append(f"-10 distant secondary entry ({dist_km} km from center)")
+            if cat in {"waterfall", "historical", "viewpoint", "local_experience", "adventure", "nature"}:
                 pop_score += 5.0
                 pop_factors.append(f"+5 signature {cat.replace('_', ' ')} category")
             pop_score = round(min(99.0, max(15.0, pop_score)), 1)
@@ -100,16 +106,17 @@ class AttractionRankingService:
             matched_interests: list[str] = []
             if interests_l:
                 interest_map = {
-                    "nature": {"nature", "waterfall", "viewpoint", "coffee", "forest", "hill", "garden", "lake"},
+                    "nature": {"nature", "waterfall", "viewpoint", "coffee", "forest", "hill", "garden", "lake", "beach", "cliff"},
+                    "beaches": {"beach", "cliff", "coast", "coastal", "backwater", "island", "bay"},
                     "mountains": {"viewpoint", "hill", "peak", "waterfall", "trek", "clouds", "valley"},
-                    "historical": {"historical", "museum", "temple", "heritage", "tribal", "cave", "caves"},
+                    "historical": {"historical", "museum", "temple", "heritage", "tribal", "cave", "caves", "fort", "tunnel"},
                     "cultural": {"historical", "local_experience", "museum", "tribal", "shopping"},
                     "adventure": {"adventure", "waterfall", "cave", "caves", "trek", "camp", "peak"},
                     "food": {"food", "local_experience", "coffee"},
                     "local experiences": {"local_experience", "food", "shopping", "coffee", "tribal", "museum"},
                     "local cuisine": {"food", "local_experience"},
-                    "photography": {"viewpoint", "waterfall", "nature", "sunrise", "sunset", "bridge", "clouds"},
-                    "relaxation": {"nature", "garden", "coffee", "viewpoint"},
+                    "photography": {"viewpoint", "waterfall", "nature", "sunrise", "sunset", "bridge", "clouds", "beach", "cliff"},
+                    "relaxation": {"nature", "garden", "coffee", "viewpoint", "beach"},
                 }
                 for ui in interests_l:
                     targets = interest_map.get(ui, {ui})

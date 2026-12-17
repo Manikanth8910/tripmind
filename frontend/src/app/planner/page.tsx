@@ -294,6 +294,11 @@ function PlannerContent() {
   const [stayPref, setStayPref] = useState("balanced");
   const [travelPace, setTravelPace] = useState("moderate");
   const [interests, setInterests] = useState<string[]>(["Nature", "Mountains"]);
+  const [accessibleOnly, setAccessibleOnly] = useState(false);
+  const [placePreview, setPlacePreview] = useState<{
+    attractions: Array<{ name: string; category: string; description?: string; cost_inr?: number }>;
+    restaurants: Array<{ name: string; cuisine?: string }>;
+  } | null>(null);
   const [useHindsight, setUseHindsight] = useState(true);
   const [currentInstruction, setCurrentInstruction] = useState("");
 
@@ -481,10 +486,13 @@ function PlannerContent() {
           rooms: roomsCount,
           max_budget_per_night: maxStayNightly ? Number(maxStayNightly) : null,
           accommodation_type: stayTypeFilter,
-          amenities: stayAmenitiesFilter
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
+          amenities: [
+            ...stayAmenitiesFilter
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+            ...(accessibleOnly ? ["Step-free ground rooms"] : []),
+          ],
         }),
       });
       setAccomResult(res);
@@ -498,7 +506,7 @@ function PlannerContent() {
     setError(null);
     setToast(null);
     try {
-      const [res] = await Promise.all([
+      const [res, , resPlaces] = await Promise.all([
         apiRequest<DiscoveryRecommendationsResponse>(
           "/api/travel/recommendations",
           {
@@ -531,8 +539,22 @@ function PlannerContent() {
           }
         ),
         handleDiscoverAccommodations(),
+        apiRequest<{
+          attractions?: Array<{ name: string; category: string; description?: string; cost_inr?: number }>;
+          spots_ranked?: Array<{ name: string; category: string; description?: string; cost_inr?: number }>;
+          restaurants?: Array<{ name: string; cuisine?: string }>;
+        }>(
+          `/api/destinations/research?destination=${encodeURIComponent(destination)}&days=${days}&travellers_count=${totalTravellers}&budget_per_person=${budgetPerPerson}&travel_date=${encodeURIComponent(startDate)}`,
+          { auth: Boolean(getToken()) }
+        ).catch(() => null),
       ]);
       setDiscoveryResult(res);
+      if (resPlaces) {
+        setPlacePreview({
+          attractions: (resPlaces.attractions?.length ? resPlaces.attractions : resPlaces.spots_ranked || []).slice(0, 6),
+          restaurants: (resPlaces.restaurants || []).slice(0, 4),
+        });
+      }
       setStep(4);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to discover trains & flights.");
@@ -1248,6 +1270,18 @@ function PlannerContent() {
                     })}
                   </div>
                 </div>
+
+                <label className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-[#F8F4EA] border border-[#E6DDCF] text-xs text-[#30251F] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={accessibleOnly}
+                    onChange={(e) => setAccessibleOnly(e.target.checked)}
+                    className="accent-[#5B6647]"
+                  />
+                  <span>
+                    <strong>Accessibility-Aware Mode:</strong> prioritize step-free stays and gentler access routes
+                  </span>
+                </label>
               </div>
             )}
 
@@ -2057,6 +2091,47 @@ function PlannerContent() {
               )}
             </CardContent>
           </Card>
+
+          {placePreview && placePreview.attractions.length > 0 && (
+            <Card>
+              <CardHeader className="border-b border-[#E6DDCF]">
+                <SectionLabel>Researched Place Suggestions</SectionLabel>
+                <h3 className="font-editorial text-2xl text-[#30251F] mt-1">
+                  Top Verified Places &amp; Dining in {destination}
+                </h3>
+              </CardHeader>
+              <CardContent className="pt-5 space-y-4 text-xs">
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {placePreview.attractions.map((pl) => (
+                    <div
+                      key={pl.name}
+                      className="p-3.5 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#30251F] truncate">{pl.name}</span>
+                        <Badge variant="default" className="text-[10px] capitalize shrink-0">
+                          {pl.category.replace("_", " ")}
+                        </Badge>
+                      </div>
+                      {pl.description && (
+                        <p className="text-[#75675A] line-clamp-2">{pl.description}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {placePreview.restaurants.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E6DDCF]">
+                    <span className="text-[#75675A] font-medium">Recommended Dining:</span>
+                    {placePreview.restaurants.map((r) => (
+                      <Badge key={r.name} variant="bronze" className="text-[10px]">
+                        {r.name} {r.cuisine ? `(${r.cuisine})` : ""}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
 

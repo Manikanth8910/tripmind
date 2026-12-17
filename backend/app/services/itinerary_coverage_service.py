@@ -62,12 +62,17 @@ class ItineraryCoverageService:
             if tier == "must_visit":
                 must_visit_identified += 1
 
-            # Check if included in scheduled itinerary items
+            # Check if included in scheduled itinerary items (strict match so similar generic suffixes like "Temple" don't collide)
             matched_day: Optional[int] = None
+            anorm_tokens = {w for w in anorm.split() if len(w) > 2}
             for stitle, dnum in scheduled_by_name.items():
-                if anorm in stitle or stitle in anorm or (
-                    len(set(anorm.split()) & set(stitle.split())) >= min(2, len(anorm.split()))
-                    and len(anorm.split()) > 0
+                st_tokens = {w for w in stitle.split() if len(w) > 2}
+                union_sz = max(1, len(anorm_tokens | st_tokens))
+                jaccard = len(anorm_tokens & st_tokens) / union_sz if (anorm_tokens and st_tokens) else 0.0
+                if (
+                    anorm == stitle
+                    or (len(anorm) >= 6 and (anorm in stitle or stitle in anorm))
+                    or jaccard >= 0.72
                 ):
                     matched_day = dnum
                     break

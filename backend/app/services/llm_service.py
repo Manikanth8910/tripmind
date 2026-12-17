@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from typing import Any, Optional
 from app.core.config import get_settings
 
@@ -16,8 +17,36 @@ class LLMService:
     def __init__(self) -> None:
         self.mode = settings.llm_mode
         self._client = None
+        self._quota_disabled_until: float = 0.0
+
+    def _is_circuit_open(self) -> bool:
+        return time.monotonic() < self._quota_disabled_until
+
+    def _trip_circuit_on_fatal_error(self, exc: Exception) -> None:
+        msg = str(exc).lower()
+        if any(
+            token in msg
+            for token in (
+                "insufficient_quota",
+                "no credits remaining",
+                "exceeded your current quota",
+                "invalid_api_key",
+                "incorrect api key",
+                "error code: 401",
+                "error code: 429",
+            )
+        ):
+            self._quota_disabled_until = time.monotonic() + 300.0
+            logger.warning(
+                "LLM provider unavailable due to quota/auth (%s); enabling fast deterministic fallback for 5 minutes.",
+                exc,
+            )
+        else:
+            logger.warning("LLM call failed (%s); falling back cleanly.", exc)
 
     def _get_client(self):
+        if self._is_circuit_open():
+            return None
         if self._client is not None:
             return self._client
         try:
@@ -28,14 +57,16 @@ class LLMService:
                     api_key=settings.AZURE_OPENAI_API_KEY,
                     azure_endpoint=settings.AZURE_OPENAI_ENDPOINT,
                     api_version=settings.AZURE_OPENAI_API_VERSION,
-                    timeout=12.0,
+                    timeout=10.0,
+                    max_retries=0,
                 )
             elif self.mode == "openai":
                 from openai import OpenAI
 
                 self._client = OpenAI(
                     api_key=settings.OPENAI_API_KEY,
-                    timeout=12.0,
+                    timeout=10.0,
+                    max_retries=0,
                 )
         except Exception as exc:
             logger.warning("Failed to initialize OpenAI client: %s", exc)
@@ -72,7 +103,7 @@ class LLMService:
             content = resp.choices[0].message.content or fallback_text
             return content.strip(), self.mode
         except Exception as exc:
-            logger.warning("LLM call failed (%s); falling back cleanly.", exc)
+            self._trip_circuit_on_fatal_error(exc)
             return fallback_text, "deterministic_fallback"
 
     def generate_json(
@@ -107,7 +138,7 @@ class LLMService:
             if isinstance(parsed, dict):
                 return parsed, self.mode
         except Exception as exc:
-            logger.warning("LLM JSON call failed (%s); using deterministic fallback.", exc)
+            self._trip_circuit_on_fatal_error(exc)
         return fallback_data, "deterministic_fallback"
 
 

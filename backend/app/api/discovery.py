@@ -547,6 +547,7 @@ def recommend_destinations(
     category: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     quick_filter: Optional[str] = Query(default=None),
+    accessibility_only: bool = Query(default=False),
     current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
@@ -561,6 +562,7 @@ def recommend_destinations(
         category=category,
         search=search,
         quick_filter=quick_filter,
+        accessibility_only=accessibility_only,
     )
 
 

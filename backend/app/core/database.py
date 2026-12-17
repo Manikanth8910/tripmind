@@ -91,6 +91,7 @@ def run_schema_migrations() -> None:
         ("group_members", "user_id", "INTEGER"),
         ("group_members", "role", "VARCHAR(30) DEFAULT 'member'"),
         ("group_members", "preferred_transport", "VARCHAR(40) DEFAULT 'train'"),
+        ("recovery_plans", "score_breakdown", "JSON"),
     ]
 
     with engine.begin() as conn:

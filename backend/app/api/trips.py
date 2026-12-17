@@ -3,11 +3,12 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.agents.budget_agent import budget_agent
+from app.agents.disruption_agent import disruption_agent
 from app.agents.orchestrator import orchestrator
 from app.agents.reality_checker import reality_checker
 from app.api.deps import get_current_user, get_owned_trip
 from app.core.database import get_db
-from app.models.db_models import ItineraryItem, TravelFeedback, Trip, User
+from app.models.db_models import Disruption, Expense, ItineraryItem, TravelFeedback, Trip, User
 from app.schemas.schemas import (
     FeedbackCreateRequest,
     TripCreateRequest,
@@ -17,6 +18,7 @@ from app.schemas.schemas import (
 from app.services.hindsight_service import hindsight_service
 from app.services.itinerary_coverage_service import itinerary_coverage_service
 from app.services.persistence_service import persistence_service
+from app.services.weather_service import get_weather_for_location
 
 router = APIRouter(tags=["Trips & AI Planner"])
 
@@ -566,3 +568,181 @@ def submit_feedback(
         )
 
     return {"feedback_id": fb.id, "retained_memory": retained}
+
+
+def _compute_outcome_comparison(db: Session, trip: Trip) -> dict[str, Any]:
+    bb = trip.budget_breakdown or {}
+    cats = bb.get("categories") or {}
+    planned_stay = float(cats.get("accommodation") or 0.0)
+    planned_food = float(cats.get("food") or 0.0)
+    planned_local = float(cats.get("local_transport") or 0.0)
+    planned_total = float(bb.get("total_estimated") or trip.total_budget or 0.0)
+
+    expenses = db.query(Expense).filter(Expense.trip_id == trip.id).all()
+    actual_by_cat: dict[str, float] = {}
+    est_by_cat: dict[str, float] = {}
+    for e in expenses:
+        c = (e.category or "other").lower()
+        actual_by_cat[c] = actual_by_cat.get(c, 0.0) + float(e.actual_amount or 0.0)
+        est_by_cat[c] = est_by_cat.get(c, 0.0) + float(e.estimated_amount or 0.0)
+
+    actual_stay = round(actual_by_cat.get("accommodation", 0.0), 2)
+    actual_food = round(actual_by_cat.get("food", 0.0), 2)
+    actual_local = round(actual_by_cat.get("local_transport", 0.0), 2)
+    actual_total = round(sum(actual_by_cat.values()), 2)
+
+    non_transit_items = [
+        i for i in (trip.itinerary_items or [])
+        if str(i.category or "").lower() not in {"transit", "checkin"}
+    ]
+    completed_items = [i for i in non_transit_items if str(i.status or "").lower() == "completed"]
+    skipped_items = [i for i in non_transit_items if str(i.status or "").lower() == "skipped"]
+
+    disruptions = db.query(Disruption).filter(Disruption.trip_id == trip.id).all()
+    total_delay_mins = sum(int(d.delay_minutes or 0) for d in disruptions)
+    planned_transit_mins = sum(int(i.travel_duration_mins or 0) for i in (trip.itinerary_items or []))
+
+    rows = [
+        {
+            "dimension": "Accommodation",
+            "planned_label": f"₹{int(planned_stay):,}",
+            "actual_label": f"₹{int(actual_stay):,}" if actual_stay > 0 else "No actual expense logged",
+            "planned_value": round(planned_stay, 2),
+            "actual_value": actual_stay,
+            "variance": round(actual_stay - planned_stay, 2) if actual_stay > 0 else 0.0,
+            "has_actual": actual_stay > 0,
+        },
+        {
+            "dimension": "Local Transport",
+            "planned_label": f"₹{int(planned_local):,}",
+            "actual_label": f"₹{int(actual_local):,}" if actual_local > 0 else "No actual expense logged",
+            "planned_value": round(planned_local, 2),
+            "actual_value": actual_local,
+            "variance": round(actual_local - planned_local, 2) if actual_local > 0 else 0.0,
+            "has_actual": actual_local > 0,
+        },
+        {
+            "dimension": "Food & Dining",
+            "planned_label": f"₹{int(planned_food):,}",
+            "actual_label": f"₹{int(actual_food):,}" if actual_food > 0 else "No actual expense logged",
+            "planned_value": round(planned_food, 2),
+            "actual_value": actual_food,
+            "variance": round(actual_food - planned_food, 2) if actual_food > 0 else 0.0,
+            "has_actual": actual_food > 0,
+        },
+        {
+            "dimension": "Sightseeing & Activities",
+            "planned_label": f"{len(non_transit_items)} planned",
+            "actual_label": f"{len(completed_items)} completed · {len(skipped_items)} skipped",
+            "planned_value": len(non_transit_items),
+            "actual_value": len(completed_items),
+            "variance": len(completed_items) - len(non_transit_items),
+            "has_actual": bool(completed_items or skipped_items),
+        },
+        {
+            "dimension": "Transit & Delay Time",
+            "planned_label": f"{planned_transit_mins} mins est.",
+            "actual_label": f"{planned_transit_mins + total_delay_mins} mins ({total_delay_mins}m delay)",
+            "planned_value": planned_transit_mins,
+            "actual_value": planned_transit_mins + total_delay_mins,
+            "variance": total_delay_mins,
+            "has_actual": total_delay_mins > 0,
+        },
+    ]
+
+    insights: list[str] = []
+    if actual_local > 0 and (actual_local > planned_local or actual_local > est_by_cat.get("local_transport", actual_local)):
+        ref = max(est_by_cat.get("local_transport", 0.0), planned_local)
+        pct = round(((actual_local - ref) / max(1.0, ref)) * 100) if ref > 0 else 0
+        insights.append(
+            f"Local transport spend exceeded baseline by ₹{int(actual_local - ref):,} ({pct}%) — prioritize central stays within 1 km of attractions on future trips."
+        )
+    if actual_food > planned_food and planned_food > 0:
+        insights.append(
+            f"Dining actuals ran ₹{int(actual_food - planned_food):,} over plan — increase food allocation on next itinerary."
+        )
+    if skipped_items:
+        insights.append(
+            f"{len(skipped_items)} planned stop(s) were skipped; future schedules should reduce daily pacing density."
+        )
+    if total_delay_mins >= 90:
+        insights.append(
+            f"Recorded {total_delay_mins}m of disruption delay — direct single-leg corridors reduce cascading impact."
+        )
+    if not insights:
+        insights.append(
+            "Planned vs actual tracking is synced cleanly; log expenses or mark completed activities to calibrate your Digital Twin."
+        )
+
+    return {
+        "trip_id": trip.id,
+        "destination": trip.destination,
+        "planned_total": round(planned_total, 2),
+        "actual_logged_total": actual_total,
+        "rows": rows,
+        "insights": insights,
+    }
+
+
+@router.get("/api/trips/{trip_id}/proactive-alerts")
+async def get_proactive_alerts(
+    trip_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    trip = get_owned_trip(db, trip_id, current_user.id)
+    lat = (trip.destination_research or {}).get("latitude")
+    lon = (trip.destination_research or {}).get("longitude")
+    weather = await get_weather_for_location(trip.destination, lat=lat, lon=lon)
+    return disruption_agent.scan_proactive_risks(
+        trip=trip,
+        itinerary_items=trip.itinerary_items,
+        weather_summary=weather,
+    )
+
+
+@router.get("/api/trips/{trip_id}/outcome-comparison")
+def get_trip_outcome_comparison(
+    trip_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    trip = get_owned_trip(db, trip_id, current_user.id)
+    return _compute_outcome_comparison(db, trip)
+
+
+@router.post("/api/trips/{trip_id}/outcome-comparison/learn")
+def learn_from_trip_outcome(
+    trip_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    trip = get_owned_trip(db, trip_id, current_user.id)
+    comp = _compute_outcome_comparison(db, trip)
+    lesson_text = (
+        f"Outcome Learning ({trip.origin} -> {trip.destination}): " + " ".join(comp["insights"])
+    )
+    retained = hindsight_service.retain(
+        db=db,
+        user_id=current_user.id,
+        content=lesson_text,
+        memory_type="observation",
+        context="travel_outcome_learning",
+        tags=[trip.destination.lower(), "outcome", "budget"],
+        confidence_type="observed",
+        metadata={"trip_id": str(trip.id)},
+        trip_id=trip.id,
+        source_experience=f"Outcome Audit: {trip.destination}",
+        respect_privacy=True,
+    )
+    reflection = hindsight_service.reflect(
+        db=db,
+        user_id=current_user.id,
+        query=f"What changed between planned and actual outcomes on the {trip.destination} trip?",
+        trip_id=trip.id,
+    )
+    return {
+        "comparison": comp,
+        "retained_memory": retained,
+        "reflection_synthesis": reflection.get("synthesis"),
+    }

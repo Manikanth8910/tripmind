@@ -172,12 +172,16 @@ class ItineraryAgent:
         tr_mode = tr.get("mode", "train")
         tr_dep = str(tr.get("departure_time") or "06:45")
         tr_arr = str(tr.get("arrival_time") or "11:15")
-        arr_mins = _parse_hhmm_mins(tr_arr)
+        raw_arr_mins = _parse_hhmm_mins(tr_arr)
+        is_overnight_arr = "+1d" in tr_arr.lower() or (
+            raw_arr_mins is not None and (_parse_hhmm_mins(tr_dep) or 0) > raw_arr_mins
+        )
+        arr_mins = raw_arr_mins
         if arr_mins is None or arr_mins < 420 or arr_mins > 1200:
-            arr_mins = 675  # Sensible daytime check-in buffer window for overnight/early arrivals
+            arr_mins = 600 if is_overnight_arr else 675
         dep_mins = _parse_hhmm_mins(tr_dep) or 405
 
-        checkin_start_m = max(600, min(1140, arr_mins + 25))
+        checkin_start_m = max(480 if is_overnight_arr else 600, min(1140, arr_mins + 30))
         checkin_end_m = min(1230, checkin_start_m + 75)
         dist_stn = float((stay_option or {}).get("distance_to_station_km", 1.5))
         if dist_stn > 30:
@@ -197,9 +201,18 @@ class ItineraryAgent:
             order_idx = 0
 
             if day == 1:
-                # 1. Explicit Outbound Departure Journey (scheduled safely before check-in)
-                out_start_m = min(dep_mins, max(330, checkin_start_m - 120))
-                out_end_m = max(out_start_m + 60, checkin_start_m - 20)
+                # 1. Explicit Outbound Arrival / Transit slot coherently aligned with actual train/flight timings
+                if is_overnight_arr and raw_arr_mins is not None:
+                    out_start_m = max(300, raw_arr_mins)
+                    out_end_m = max(out_start_m + 35, checkin_start_m - 15)
+                    transit_title = f"Overnight Arrival Transfer: {carrier}"
+                else:
+                    out_start_m = min(dep_mins, max(330, checkin_start_m - 120))
+                    out_end_m = max(out_start_m + 45, checkin_start_m - 15)
+                    transit_title = f"Departure Journey: {carrier}"
+                # Guarantee check-in never overlaps outbound arrival transfer
+                checkin_start_m = max(checkin_start_m, out_end_m + 10)
+                checkin_end_m = min(1320, checkin_start_m + 75)
                 service_tag = (
                     f" (Train {ident})"
                     if tr_mode == "train" and ident
@@ -213,7 +226,7 @@ class ItineraryAgent:
                     {
                         "day_number": 1,
                         "order_index": order_idx,
-                        "title": f"Departure Journey: {carrier}{service_tag}",
+                        "title": f"{transit_title}{service_tag}",
                         "category": "transit",
                         "location_name": destination_data.get("nearest_railway_station", f"{dest_name} Gateway"),
                         "latitude": dest_lat,
@@ -221,7 +234,7 @@ class ItineraryAgent:
                         "start_time": _mins_to_hhmm(out_start_m),
                         "end_time": _mins_to_hhmm(out_end_m),
                         "opening_hours": "00:00-23:59",
-                        "duration_mins": max(60, out_end_m - out_start_m),
+                        "duration_mins": max(30, out_end_m - out_start_m),
                         "distance_from_prev_km": 0.0,
                         "travel_duration_mins": stn_mins,
                         "transport_suggestion": f"{tr_mode.title()} arrival at {tr_arr} -> {checkin_tr['recommended_label']}",

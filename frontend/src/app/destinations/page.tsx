@@ -106,6 +106,15 @@ interface DestinationItem {
   weather_summary: { temp_c?: number; condition?: string; source?: string };
   match_score: number;
   recommendation_reason: string;
+  accessibility_friendly?: boolean;
+  is_live_researched?: boolean;
+  explainability?: {
+    budget_fit?: string;
+    distance_summary?: string;
+    preference_match?: string;
+    historical_feedback?: string;
+    data_freshness?: string;
+  };
 }
 
 interface RecommendDestinationsResponse {
@@ -129,6 +138,15 @@ function DestinationsContent() {
   const [quickFilter, setQuickFilter] = useState("");
   const [regionFilter, setRegionFilter] = useState("All");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [accessibilityOnly, setAccessibilityOnly] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 420);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   // Personal discovery context inputs
   const [origin, setOrigin] = useState("Hyderabad");
@@ -175,29 +193,51 @@ function DestinationsContent() {
       if (days > 0) params.set("days", String(days));
       if (travellersCount > 0) params.set("travellers_count", String(travellersCount));
       if (activeCategory !== "All") params.set("category", activeCategory);
-      if (search.trim()) params.set("search", search.trim());
+      if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
       if (quickFilter) params.set("quick_filter", quickFilter);
+      if (accessibilityOnly) params.set("accessibility_only", "true");
 
       const res = await apiRequest<RecommendDestinationsResponse>(
         `/api/destinations/recommendations?${params.toString()}`,
         { auth: Boolean(getToken()) }
       );
-      setDestinations(res.destinations);
+      let list = res.destinations;
       setMemoriesUsed(res.hindsight_memories_used || 0);
 
-      if (res.destinations.length > 0) {
+      // If highlighted custom destination (e.g. ?highlight=Varkala) wasn't in the preset list, fetch it live
+      if (
+        highlightParam &&
+        !debouncedSearch.trim() &&
+        !list.some((d) => d.name.toLowerCase() === highlightParam.toLowerCase())
+      ) {
+        const hlParams = new URLSearchParams(params);
+        hlParams.set("search", highlightParam);
+        const hlRes = await apiRequest<RecommendDestinationsResponse>(
+          `/api/destinations/recommendations?${hlParams.toString()}`,
+          { auth: Boolean(getToken()) }
+        ).catch(() => null);
+        if (hlRes?.destinations?.length) {
+          list = [...hlRes.destinations, ...list];
+        }
+      }
+
+      setDestinations(list);
+
+      if (list.length > 0) {
         const matchedHighlight = highlightParam
-          ? res.destinations.find(
-              (d) => d.name.toLowerCase() === highlightParam.toLowerCase()
+          ? list.find(
+              (d) =>
+                d.name.toLowerCase() === highlightParam.toLowerCase() ||
+                d.name.toLowerCase().includes(highlightParam.toLowerCase())
             )
           : null;
         if (matchedHighlight) {
           setSelectedDest(matchedHighlight);
         } else {
           setSelectedDest((prev) =>
-            prev && res.destinations.some((d) => d.id === prev.id)
+            prev && list.some((d) => d.id === prev.id)
               ? prev
-              : res.destinations[0]
+              : list[0]
           );
         }
       } else {
@@ -215,7 +255,7 @@ function DestinationsContent() {
     } finally {
       setLoading(false);
     }
-  }, [origin, travelDate, budgetPerPerson, days, travellersCount, activeCategory, search, quickFilter, highlightParam]);
+  }, [origin, travelDate, budgetPerPerson, days, travellersCount, activeCategory, debouncedSearch, quickFilter, accessibilityOnly, highlightParam]);
 
   useEffect(() => {
     loadDestinations();
@@ -243,6 +283,10 @@ function DestinationsContent() {
   }, [destinations, regionFilter]);
 
   const handleToggleSave = async (id: number) => {
+    if (id < 0) {
+      setNotice("Live Atlas destination preview — click 'Continue to AI Trip Planner' to build and save a full trip.");
+      return;
+    }
     if (!getToken()) {
       setNotice("Please sign in to bookmark destinations to your Digital Twin.");
       return;
@@ -363,8 +407,32 @@ function DestinationsContent() {
                   {selectedDest.tagline}
                 </p>
                 <p className="text-sm text-[#75675A] leading-relaxed">{selectedDest.overview}</p>
-                <div className="p-3.5 rounded-xl bg-[#F1EBDD]/80 border border-[#D5C5AA]/80 text-xs text-[#30251F]">
-                  <strong>Why recommended:</strong> {selectedDest.recommendation_reason}
+                <div className="p-3.5 rounded-xl bg-[#F1EBDD]/80 border border-[#D5C5AA]/80 text-xs text-[#30251F] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong>Why recommended:</strong>
+                    {selectedDest.is_live_researched && (
+                      <Badge variant="olive" className="text-[10px]">
+                        Live Atlas Researched
+                      </Badge>
+                    )}
+                  </div>
+                  <p>{selectedDest.recommendation_reason}</p>
+                  {selectedDest.explainability && (
+                    <div className="grid sm:grid-cols-2 gap-1.5 pt-1 text-[11px] text-[#75675A] border-t border-[#D5C5AA]/60">
+                      {selectedDest.explainability.budget_fit && (
+                        <span>• {selectedDest.explainability.budget_fit}</span>
+                      )}
+                      {selectedDest.explainability.preference_match && (
+                        <span>• {selectedDest.explainability.preference_match}</span>
+                      )}
+                      {selectedDest.explainability.historical_feedback && (
+                        <span>• {selectedDest.explainability.historical_feedback}</span>
+                      )}
+                      {selectedDest.explainability.data_freshness && (
+                        <span>• {selectedDest.explainability.data_freshness}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -451,7 +519,7 @@ function DestinationsContent() {
       )}
 
       {isIntelligenceView ? (
-        selectedDest && (
+        selectedDest ? (
           <div className="grid lg:grid-cols-12 gap-6 items-start">
             <Card className="lg:col-span-5">
               <CardContent className="p-6 space-y-6">
@@ -591,6 +659,34 @@ function DestinationsContent() {
               </CardContent>
             </Card>
           </div>
+        ) : (
+          <Card className="p-10 text-center space-y-3">
+            <p className="font-editorial text-2xl text-[#30251F]">
+              {loading ? "Loading Destination Dossier..." : "No destination dossier loaded for current filters"}
+            </p>
+            <p className="text-xs text-[#75675A] max-w-md mx-auto">
+              Switch back to Discovery Gallery or reset filters to inspect attractions, hidden gems, local transport, and budget estimates for any destination.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2 pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSearch("");
+                  setQuickFilter("");
+                  setActiveCategory("All");
+                  setAccessibilityOnly(false);
+                }}
+              >
+                Reset Filters
+              </Button>
+              <Link href="/destinations">
+                <Button variant="primary" size="sm">
+                  Open Discovery Gallery
+                </Button>
+              </Link>
+            </div>
+          </Card>
         )
       ) : (
         <>
@@ -642,12 +738,15 @@ function DestinationsContent() {
         </div>
 
         <div className="grid sm:grid-cols-12 gap-3 items-center pt-3 border-t border-[#D5C5AA]/80">
-          <div className="relative sm:col-span-7">
+          <div className="relative sm:col-span-5">
             <Search className="h-4 w-4 text-[#75675A] absolute left-3.5 top-3" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search destinations, states, or atmospheres (e.g. Mysore, Coorg, Beaches)..."
+              onKeyDown={(e) => {
+                if (e.key === "Enter") setDebouncedSearch(search);
+              }}
+              placeholder="Search any city or vibe (e.g. Varkala, Araku, Mysore, Beaches)..."
               className="pl-10"
             />
           </div>
@@ -663,6 +762,19 @@ function DestinationsContent() {
                 </option>
               ))}
             </Select>
+          </div>
+          <div className="sm:col-span-2 flex items-center">
+            <button
+              type="button"
+              onClick={() => setAccessibilityOnly((prev) => !prev)}
+              className={`w-full px-3 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                accessibilityOnly
+                  ? "bg-[#5B6647] text-[#FFFCF5] border-[#5B6647]"
+                  : "bg-[#FFFCF5] text-[#75675A] border-[#D5C5AA] hover:border-[#A77B55]"
+              }`}
+            >
+              {accessibilityOnly ? "✓ Step-Free / Easy Access" : "Accessible Only"}
+            </button>
           </div>
           <div className="sm:col-span-2">
             <Button variant="primary" className="w-full" onClick={loadDestinations}>

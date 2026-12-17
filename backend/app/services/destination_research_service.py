@@ -85,6 +85,24 @@ class DestinationResearchService:
             )
             if cached_row and not (cached_row.attractions or []):
                 cached_row = None
+            # Invalidate poisoned legacy cache rows containing raw wikitext or non-attraction artifacts
+            if cached_row is not None:
+                rp_chk = cached_row.region_profile or {}
+                ov_chk = str(rp_chk.get("overview") or "")
+                stays_chk = rp_chk.get("accommodation_suggestions") or []
+                attrs_chk = cached_row.attractions or []
+                has_poisoned_markup = (
+                    "thumb|" in ov_chk.lower()
+                    or "| alt=" in " ".join(str(x) for x in rp_chk.get("local_transportation", [])).lower()
+                    or any("{{" in str(s.get("name", "")) for s in stays_chk)
+                    or any(
+                        bad in str(a.get("name", "")).lower()
+                        for a in attrs_chk
+                        for bad in ("hospital", "medical mission", "summer clothes", "railway station")
+                    )
+                )
+                if has_poisoned_markup:
+                    cached_row = None
             if cached_row and cached_row.expires_at:
                 exp = cached_row.expires_at
                 if exp.tzinfo is None:
@@ -277,6 +295,14 @@ class DestinationResearchService:
         stays = region_profile.get("accommodation_suggestions") or self._extract_accommodation_options(
             region_profile=region_profile, seeded_destination=seeded_destination
         )
+        # Separate public attractions & hidden gems cleanly for API consumers while preserving ranked lists
+        ranked_hidden = [s for s in spots_for_itinerary if s.get("is_hidden_gem")]
+        ranked_main = [s for s in spots_for_itinerary if not s.get("is_hidden_gem")]
+        accessible_spots_count = sum(
+            1
+            for s in spots_for_itinerary
+            if not (s.get("review_intelligence") or {}).get("has_access_caution")
+        )
 
         return {
             "id": seeded_destination.id if seeded_destination else None,
@@ -302,9 +328,12 @@ class DestinationResearchService:
             "image_url": (
                 seeded_destination.image_url
                 if seeded_destination
-                else "https://images.unsplash.com/photo-1501785888041-af3ef285b470?auto=format&fit=crop&w=1200&q=80"
+                else self._select_contextual_hero_image(region_profile)
             ),
-            # Research Pipeline Structured Artifacts
+            # Research Pipeline Structured Artifacts + Unified Attraction Lists
+            "attractions": ranked_main[:16] if ranked_main else spots_for_itinerary[:12],
+            "hidden_gems": ranked_hidden[:8],
+            "accessible_spots_count": accessible_spots_count,
             "cache_hit": cache_hit,
             "retrieved_at": retrieved_at,
             "provider_status": provider_status,
@@ -314,6 +343,28 @@ class DestinationResearchService:
             "unverified_rejected": unverified_rejected,
             "spots_ranked": spots_for_itinerary,
         }
+
+    def _infer_cuisine_label(self, dest_name: str, region_profile: dict[str, Any], text_blob: str = "") -> str:
+        blob = f"{dest_name} {region_profile.get('state', '')} {region_profile.get('overview', '')} {text_blob}".lower()
+        if any(k in blob for k in ("beach", "cliff", "kerala", "coastal", "sea", "konkan", "varkala", "goa", "pondicherry")):
+            return "Coastal Seafood & Local Cafe"
+        if any(k in blob for k in ("tribal", "araku", "bamboo chicken")):
+            return "Regional & Tribal Cuisine"
+        if any(k in blob for k in ("himachal", "manali", "shimla", "darjeeling", "himalayan")):
+            return "Himalayan & Cafe Dining"
+        if any(k in blob for k in ("rajasthan", "jaipur", "udaipur", "haveli")):
+            return "Heritage Regional Dining"
+        if any(k in blob for k in ("hills", "coffee", "tea", "ooty", "munnar", "coorg")):
+            return "Estate Kitchen & Local Cafe"
+        return f"{region_profile.get('state') or 'Regional'} Indian Dining"
+
+    @staticmethod
+    def _truncate_clean(text: str, limit: int = 160) -> str:
+        cleaned = re.sub(r"\s+", " ", (text or "").strip())
+        if len(cleaned) <= limit:
+            return cleaned
+        cut = cleaned[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return f"{cut}..." if cut else f"{cleaned[:limit]}..."
 
     def _extract_food_and_cafes(
         self,
@@ -327,38 +378,75 @@ class DestinationResearchService:
         lat, lon = float(region_profile["latitude"]), float(region_profile["longitude"])
         dest_name = region_profile["canonical_name"]
         foods: list[dict[str, Any]] = []
+        seen_food_names: set[str] = set()
+
         for idx, a in enumerate(attractions_raw):
-            name_l = a.get("name", "").lower()
+            name_raw = str(a.get("name") or "").strip()
+            name_l = name_raw.lower()
+            desc_l = str(a.get("description") or "").lower()
             is_actual_eatery = a.get("category") == "food" or any(
-                k in name_l for k in ("coffee house", "bamboo chicken", "kitchen", "restaurant", "cafe", "dining")
+                k in name_l for k in ("coffee house", "bamboo chicken", "kitchen", "restaurant", "cafe", "dining", "bistro", "bakery", "eatery", "tiffin", "lounge")
             )
             is_scenic_landmark = any(
-                k in name_l for k in ("waterfall", "hills", "caves", "peak", "garden", "museum", "reservoir")
+                k in name_l
+                for k in (
+                    "waterfall",
+                    "hills",
+                    "caves",
+                    "peak",
+                    "garden",
+                    "museum",
+                    "reservoir",
+                    "beach",
+                    "cliff",
+                    "lake",
+                    "temple",
+                    "fort",
+                    "railway",
+                    "station",
+                    "hospital",
+                    "college",
+                )
             )
             if is_actual_eatery and not is_scenic_landmark:
-                # Keep lunch/brunch venues within central town radius (<= 10 km) to avoid 45km mid-day detours
+                # Rename bare dish entries cleanly so itinerary never schedules "Lunch: Bamboo Chicken"
+                display_name = (
+                    f"{dest_name} Traditional Bamboo Chicken Kitchen"
+                    if name_l in {"bamboo chicken", "araku bamboo chicken"}
+                    else name_raw
+                )
+                if display_name.lower() in seen_food_names:
+                    continue
                 a_lat, a_lon = a.get("lat"), a.get("lon")
-                use_lat = float(a_lat) if a_lat is not None else lat + 0.003 * (idx + 1)
-                use_lon = float(a_lon) if a_lon is not None else lon + 0.003 * (idx + 1)
+                use_lat = float(a_lat) if a_lat is not None else lat + 0.0025 * ((idx % 4) + 1)
+                use_lon = float(a_lon) if a_lon is not None else lon + 0.0025 * ((idx % 3) + 1)
+                # Clamp dining spot within 5 km central town radius if outside
+                from app.services.geo_service import haversine_km
+                if haversine_km(lat, lon, use_lat, use_lon) > 6.0:
+                    use_lat = lat + 0.004 * ((idx % 3) + 1)
+                    use_lon = lon + 0.003 * ((idx % 3) + 1)
+                seen_food_names.add(display_name.lower())
                 foods.append(
                     {
-                        "name": a["name"],
-                        "cuisine": "Regional & Tribal Cuisine",
+                        "name": display_name,
+                        "cuisine": self._infer_cuisine_label(dest_name, region_profile, f"{name_raw} {desc_l}"),
                         "lat": use_lat,
                         "lon": use_lon,
-                        "avg_cost_inr": int(a.get("cost_inr") or 320),
-                        "opening_hours": a.get("opening_hours") or "09:00-21:30",
-                        "specialty": (a.get("description") or f"Authentic regional specialty in {dest_name}.")[:140],
+                        "avg_cost_inr": int(a.get("cost_inr") or 340),
+                        "opening_hours": a.get("opening_hours") or "09:00-22:00",
+                        "specialty": self._truncate_clean(
+                            a.get("description") or f"Popular dining & regional flavors in {dest_name}.",
+                            155,
+                        ),
                         "source_name": a.get("source_name", "Travel Guide"),
                     }
                 )
-        # Extract Araku/regional coffee house & local dishes from Wikivoyage Eat/Drink prose cleanly
         wv_txt = region_profile.get("wikivoyage_wikitext") or ""
         if "bamboo chicken" in wv_txt.lower() and not any("bamboo chicken" in f["name"].lower() for f in foods):
             foods.append(
                 {
-                    "name": f"{dest_name} Traditional Bamboo Chicken Corner",
-                    "cuisine": "Regional Tribal Grill",
+                    "name": f"{dest_name} Traditional Bamboo Chicken Kitchen",
+                    "cuisine": "Regional & Tribal Grill",
                     "lat": lat + 0.004,
                     "lon": lon + 0.004,
                     "avg_cost_inr": 350,
@@ -383,13 +471,13 @@ class DestinationResearchService:
         if not foods:
             foods.append(
                 {
-                    "name": f"{dest_name} Local Kitchen",
-                    "cuisine": "Regional Indian",
+                    "name": f"{dest_name} Central Town Kitchen",
+                    "cuisine": self._infer_cuisine_label(dest_name, region_profile),
                     "lat": lat + 0.004,
                     "lon": lon + 0.003,
                     "avg_cost_inr": 360,
                     "opening_hours": "08:30-22:00",
-                    "specialty": f"Local regional meals and filter coffee in {dest_name} (estimate).",
+                    "specialty": f"Local regional meals and fresh cafe fare near {dest_name} center (estimate).",
                     "source_name": "Regional estimate",
                 }
             )
@@ -422,21 +510,57 @@ class DestinationResearchService:
         dest = region_profile["canonical_name"]
         wv_txt = region_profile.get("wikivoyage_wikitext") or ""
 
-        # Extract real stay names mentioned in Wikivoyage ==Sleep== section where present (no fake booking status!)
+        # Extract real stay names cleanly from BOTH {{sleep|name=...}} templates (single/multiline) & prose bullets
         sleep_names: list[str] = []
-        sleep_m = re.search(r"==\s*Sleep\s*==(.+?)(?=\n==[^=])", wv_txt, re.DOTALL | re.IGNORECASE)
+        seen_sleep: set[str] = set()
+        sleep_m = re.search(r"==\s*Sleep\s*==(.+?)(?=\n==[^=]|$)", wv_txt, re.DOTALL | re.IGNORECASE)
         if sleep_m:
-            for ln in sleep_m.group(1).splitlines():
+            sleep_sec = sleep_m.group(1)
+            # 1. Structured {{sleep|...}} templates
+            for tpl_m in re.finditer(r"\{\{sleep\s*\|(.*?)\}\}", sleep_sec, re.DOTALL | re.IGNORECASE):
+                body = tpl_m.group(1)
+                nm_m = re.search(r"(?:^|\|)\s*name\s*=\s*([^|\n}]+)", body, re.IGNORECASE)
+                if nm_m:
+                    raw_nm = re.sub(r"\[\[([^|\]]+\|)?([^\]]+)\]\]", r"\2", nm_m.group(1))
+                    clean_nm = re.sub(r"'''?", "", raw_nm).strip(" .,:;-|")
+                    if 3 < len(clean_nm) < 65 and "{{" not in clean_nm and clean_nm.lower() not in seen_sleep:
+                        seen_sleep.add(clean_nm.lower())
+                        sleep_names.append(clean_nm)
+
+            # 2. Strip templates before scanning plain markdown bullets
+            sleep_plain = re.sub(r"\{\{.*?\}\}", "", sleep_sec, flags=re.DOTALL)
+            for ln in sleep_plain.splitlines():
                 ln_s = ln.strip()
                 if ln_s.startswith("*"):
-                    title_part = re.split(r"[,:(]", ln_s.lstrip("*").strip())[0].strip()
-                    if 3 < len(title_part) < 55:
-                        sleep_names.append(title_part)
+                    bold_m = re.search(r"'''([^']{4,65})'''", ln_s)
+                    candidate = bold_m.group(1) if bold_m else re.split(r"[,:(–—]", ln_s.lstrip("*").strip())[0]
+                    candidate = re.sub(r"\[\[([^|\]]+\|)?([^\]]+)\]\]", r"\2", candidate)
+                    candidate = re.sub(r"https?://\S+", "", candidate).strip(" .,:;-|{}")
+                    if (
+                        3 < len(candidate) < 60
+                        and "{{" not in candidate
+                        and "alt=" not in candidate.lower()
+                        and "budget" not in candidate.lower()
+                        and "splurge" not in candidate.lower()
+                        and candidate.lower() not in seen_sleep
+                    ):
+                        seen_sleep.add(candidate.lower())
+                        sleep_names.append(candidate)
 
-        budget_name = sleep_names[0] if len(sleep_names) >= 1 else f"{dest} Backcountry Homestay"
-        balanced_name = sleep_names[1] if len(sleep_names) >= 2 else f"{dest} Valley Retreat"
-        comfort_name = sleep_names[2] if len(sleep_names) >= 3 else f"{dest} Hill Heritage Resort"
-        note = "Wikivoyage Sleep listing · rates are seasonal estimates" if sleep_names else "Estimated tier rate · live hotel rates unavailable"
+        is_coastal = any(k in f"{dest} {region_profile.get('overview', '')}".lower() for k in ("beach", "cliff", "coastal", "varkala", "goa", "pondicherry"))
+        fallback_budget = f"{dest} Cliffside Hostel & Guesthouse" if is_coastal else f"{dest} Backcountry Homestay"
+        fallback_balanced = f"{dest} Central Boutique Stay" if is_coastal else f"{dest} Valley Boutique Retreat"
+        fallback_comfort = f"{dest} Seafront Heritage Resort" if is_coastal else f"{dest} Hill Heritage Resort"
+
+        budget_name = sleep_names[0] if len(sleep_names) >= 1 else fallback_budget
+        balanced_name = sleep_names[1] if len(sleep_names) >= 2 else fallback_balanced
+        comfort_name = sleep_names[2] if len(sleep_names) >= 3 else fallback_comfort
+
+        # Guarantee all 3 tier names are unique
+        if balanced_name.lower() == budget_name.lower():
+            balanced_name = fallback_balanced
+        if comfort_name.lower() in {budget_name.lower(), balanced_name.lower()}:
+            comfort_name = fallback_comfort
 
         return [
             {
@@ -447,8 +571,12 @@ class DestinationResearchService:
                 "price_per_night": 1400,
                 "distance_to_station_km": 0.9,
                 "distance_to_attractions_km": 2.1,
-                "highlights": [note, "Budget friendly"],
-                "data_source": "wikivoyage_sleep_estimate" if sleep_names else "demo_estimate",
+                "highlights": [
+                    "Wikivoyage Sleep listing · rates are seasonal estimates" if len(sleep_names) >= 1 else "Estimated tier rate · live hotel rates unavailable",
+                    "Budget friendly",
+                ],
+                "amenities": ["Free Wi-Fi", "24h Check-in", "Locker Storage"],
+                "data_source": "wikivoyage_sleep_estimate" if len(sleep_names) >= 1 else "demo_estimate",
             },
             {
                 "name": balanced_name,
@@ -458,8 +586,12 @@ class DestinationResearchService:
                 "price_per_night": 3000,
                 "distance_to_station_km": 1.6,
                 "distance_to_attractions_km": 0.8,
-                "highlights": [note, "Convenient central access"],
-                "data_source": "wikivoyage_sleep_estimate" if sleep_names else "demo_estimate",
+                "highlights": [
+                    "Wikivoyage Sleep listing · rates are seasonal estimates" if len(sleep_names) >= 2 else "Estimated tier rate · live hotel rates unavailable",
+                    "Convenient central access",
+                ],
+                "amenities": ["Free Wi-Fi", "Breakfast Included", "Step-free ground rooms"],
+                "data_source": "wikivoyage_sleep_estimate" if len(sleep_names) >= 2 else "demo_estimate",
             },
             {
                 "name": comfort_name,
@@ -469,10 +601,25 @@ class DestinationResearchService:
                 "price_per_night": 5400,
                 "distance_to_station_km": 2.8,
                 "distance_to_attractions_km": 1.4,
-                "highlights": [note, "Spacious scenic setting"],
-                "data_source": "wikivoyage_sleep_estimate" if sleep_names else "demo_estimate",
+                "highlights": [
+                    "Wikivoyage Sleep listing · rates are seasonal estimates" if len(sleep_names) >= 3 else "Estimated tier rate · live hotel rates unavailable",
+                    "Spacious scenic setting",
+                ],
+                "amenities": ["Free Wi-Fi", "Breakfast Included", "Elevator / Accessible rooms", "Travel Desk"],
+                "data_source": "wikivoyage_sleep_estimate" if len(sleep_names) >= 3 else "demo_estimate",
             },
         ]
+
+    @staticmethod
+    def _select_contextual_hero_image(region_profile: dict[str, Any]) -> str:
+        blob = f"{region_profile.get('canonical_name', '')} {region_profile.get('state', '')} {region_profile.get('overview', '')}".lower()
+        if any(k in blob for k in ("beach", "cliff", "coastal", "sea", "island", "backwater", "varkala", "gokarna", "alleppey")):
+            return "https://images.unsplash.com/photo-1610817201767-793a9130ce07?auto=format&fit=crop&w=1200&q=80"
+        if any(k in blob for k in ("palace", "fort", "temple", "heritage", "haveli", "varanasi", "ghat", "museum")):
+            return "https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1200&q=80"
+        if any(k in blob for k in ("tea", "estate", "plantation", "hills", "valley", "coffee", "waterfall", "araku", "shimla", "darjeeling")):
+            return "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1200&q=80"
+        return "https://images.unsplash.com/photo-1501785888041-af3ef285b470?auto=format&fit=crop&w=1200&q=80"
 
 
 destination_research_service = DestinationResearchService()

@@ -206,6 +206,27 @@ function IntelligenceContent() {
     "What recurring behavioural patterns should shape my upcoming journeys?"
   );
   const [reflectText, setReflectText] = useState<string>("");
+  const [sharedBundles, setSharedBundles] = useState<
+    Array<{
+      id: number;
+      share_code: string;
+      owner_name: string;
+      title: string;
+      destination: string;
+      highlights: string[];
+      stay_tips: string[];
+      restaurant_tips: string[];
+      practical_tips: string[];
+      estimated_actual_budget?: number | null;
+      import_count: number;
+    }>
+  >([]);
+  const [shareTitle, setShareTitle] = useState("Verified Homestay & Scenic Local Circuit");
+  const [shareDest, setShareDest] = useState("Ooty");
+  const [shareTips, setShareTips] = useState(
+    "Central boutique stays near Gardens cut local cab spending; visit viewpoints before 9 AM."
+  );
+  const [importCode, setImportCode] = useState("");
 
   // Inferred trait correction inline editor
   const [editingTraitKey, setEditingTraitKey] = useState<string | null>(null);
@@ -216,14 +237,16 @@ function IntelligenceContent() {
 
   const loadInsights = useCallback(async () => {
     try {
-      const [insRes, compRes] = await Promise.all([
+      const [insRes, compRes, sharedRes] = await Promise.all([
         apiRequest<InsightsResponse>("/api/memory/insights?verify_live=true"),
         apiRequest<PersonalisationComparison>("/api/recommendations/personalisation-comparison").catch(
           () => null
         ),
+        apiRequest<{ shared_memories: typeof sharedBundles }>("/api/memory/shared").catch(() => null),
       ]);
       setInsights(insRes);
       if (compRes) setLiveComp(compRes);
+      if (sharedRes?.shared_memories) setSharedBundles(sharedRes.shared_memories);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load Hindsight insights.");
     }
@@ -306,6 +329,43 @@ function IntelligenceContent() {
       await loadInsights();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Retain failed.");
+    }
+  };
+
+  const handlePublishShare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      const created = await apiRequest<{ share_code: string }>("/api/memory/share", {
+        method: "POST",
+        body: JSON.stringify({
+          title: shareTitle,
+          destination: shareDest,
+          permission_scope: ["attractions", "stays", "food", "tips"],
+          practical_tips: [shareTips],
+          highlights: [shareTitle],
+        }),
+      });
+      setToast(`Published shared travel memory code: ${created.share_code}`);
+      await loadInsights();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to publish shared memory.");
+    }
+  };
+
+  const handleImportShare = async (codeArg?: string) => {
+    const code = (codeArg || importCode).trim().toUpperCase();
+    if (!code) return;
+    setError(null);
+    try {
+      await apiRequest(`/api/memory/shared/${encodeURIComponent(code)}/import`, {
+        method: "POST",
+      });
+      setImportCode("");
+      setToast(`Imported shared travel memory (${code}) into your Hindsight Digital Twin.`);
+      await loadInsights();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not import shared memory code.");
     }
   };
 
@@ -949,6 +1009,91 @@ function IntelligenceContent() {
           </Card>
         </div>
       )}
+
+      {/* Innovation 7: Permission-Controlled Travel Memory Sharing */}
+      <Card>
+        <CardHeader className="border-b border-[#E6DDCF]">
+          <SectionLabel>F · Travel Memory Sharing (Opt-In Knowledge Network)</SectionLabel>
+          <h3 className="font-editorial text-2xl text-[#30251F] mt-1">
+            Share &amp; Import Trusted Traveller Insights
+          </h3>
+          <p className="text-xs text-[#75675A] mt-1">
+            Publish anonymized stay, food, and route tips with permission controls — or import a friend&apos;s share code directly into your Hindsight memory bank.
+          </p>
+        </CardHeader>
+        <CardContent className="pt-5 grid lg:grid-cols-2 gap-6 text-xs">
+          <form onSubmit={handlePublishShare} className="space-y-3 p-4 rounded-2xl bg-[#F8F4EA] border border-[#E6DDCF]">
+            <p className="font-semibold text-sm text-[#30251F]">Share a Field Learning Bundle</p>
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              <Input
+                value={shareDest}
+                onChange={(e) => setShareDest(e.target.value)}
+                placeholder="Destination (e.g. Ooty, Varkala)"
+                required
+              />
+              <Input
+                value={shareTitle}
+                onChange={(e) => setShareTitle(e.target.value)}
+                placeholder="Bundle title"
+                required
+              />
+            </div>
+            <Textarea
+              rows={2}
+              value={shareTips}
+              onChange={(e) => setShareTips(e.target.value)}
+              placeholder="Share practical stay, food, or transit tips (no private PNRs)"
+              required
+            />
+            <Button type="submit" variant="primary" size="sm">
+              Generate Permissioned Share Code
+            </Button>
+          </form>
+
+          <div className="space-y-3 p-4 rounded-2xl bg-[#F8F4EA] border border-[#E6DDCF]">
+            <p className="font-semibold text-sm text-[#30251F]">Import Friend or Community Memory</p>
+            <div className="flex gap-2">
+              <Input
+                value={importCode}
+                onChange={(e) => setImportCode(e.target.value)}
+                placeholder="Enter Share Code (e.g. TM-SHARE-A1B2C3)"
+              />
+              <Button type="button" variant="outline" size="sm" onClick={() => handleImportShare()}>
+                Import Code
+              </Button>
+            </div>
+            <div className="space-y-2 max-h-40 overflow-y-auto pt-1">
+              {sharedBundles.length === 0 ? (
+                <p className="text-[#75675A]">No shared community bundles published yet — create the first one on the left.</p>
+              ) : (
+                sharedBundles.map((b) => (
+                  <div
+                    key={b.share_code}
+                    className="p-2.5 rounded-xl bg-[#FFFCF5] border border-[#E6DDCF] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-[#30251F] truncate">
+                        {b.destination} · {b.title}
+                      </p>
+                      <p className="text-[11px] text-[#75675A] truncate">
+                        {b.share_code} · By {b.owner_name} · {(b.practical_tips || [])[0] || ""}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleImportShare(b.share_code)}
+                    >
+                      Apply
+                    </Button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
         </>
       )}
     </div>

@@ -14,6 +14,7 @@ router = APIRouter(tags=["Disruptions & Recovery Centre"])
 
 
 def _serialize_plan(plan: RecoveryPlan) -> dict:
+    sb = plan.score_breakdown or {}
     return {
         "id": plan.id,
         "disruption_id": plan.disruption_id,
@@ -24,6 +25,11 @@ def _serialize_plan(plan: RecoveryPlan) -> dict:
         "convenience_score": plan.convenience_score,
         "transfers_count": plan.transfers_count,
         "preference_match_score": plan.preference_match_score,
+        "weighted_score": sb.get("weighted_score", round(0.5 * plan.convenience_score + 0.5 * plan.preference_match_score, 2)),
+        "feasible": sb.get("feasible", True),
+        "within_budget": sb.get("within_budget", True),
+        "budget_guard_reason": sb.get("budget_guard_reason"),
+        "score_breakdown": sb,
         "itinerary_impact": plan.itinerary_impact,
         "actions": plan.actions or [],
         "memory_reasons": plan.memory_reasons or [],
@@ -106,6 +112,22 @@ def report_disruption(
     return _serialize_disruption(disruption)
 
 
+@router.get("/api/disruptions/{disruption_id}")
+def get_disruption(
+    disruption_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    disruption = (
+        db.query(Disruption)
+        .filter(Disruption.id == disruption_id, Disruption.user_id == current_user.id)
+        .first()
+    )
+    if not disruption:
+        raise HTTPException(status_code=404, detail="Disruption not found.")
+    return _serialize_disruption(disruption)
+
+
 @router.post("/api/disruptions/{disruption_id}/analyze")
 def analyze_disruption(
     disruption_id: int,
@@ -169,6 +191,7 @@ def recover_disruption(
                 convenience_score=p["convenience_score"],
                 transfers_count=p["transfers_count"],
                 preference_match_score=p["preference_match_score"],
+                score_breakdown=p.get("score_breakdown") or {},
                 itinerary_impact=p["itinerary_impact"],
                 actions=p["actions"],
                 memory_reasons=p["memory_reasons"],

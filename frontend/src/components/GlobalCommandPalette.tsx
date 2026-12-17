@@ -200,11 +200,38 @@ export function GlobalCommandPalette({
       ];
     }
     const tokens = q.split(/\s+/).filter(Boolean);
-    return allEntries
+    const matched = allEntries
       .filter((entry) =>
         tokens.every((tok) => entry.searchBlob.includes(tok) || entry.title.toLowerCase().includes(tok))
       )
-      .slice(0, 14);
+      .slice(0, 12);
+
+    // Always allow researching or planning ANY custom place (e.g. Varkala, Araku, Shimla) via Live Atlas
+    const cleanQuery = query.trim();
+    if (cleanQuery.length >= 3) {
+      const hasExactDest = matched.some(
+        (m) => m.group === "Destinations" && m.title.toLowerCase() === q
+      );
+      if (!hasExactDest) {
+        matched.push({
+          id: `live-dest-${q}`,
+          group: "Destinations",
+          title: `Explore "${cleanQuery}" (Live Atlas Research)`,
+          subtitle: `Discover attractions, stays, dining & weather for ${cleanQuery}`,
+          href: `/destinations?view=intelligence&highlight=${encodeURIComponent(cleanQuery)}`,
+          searchBlob: q,
+        });
+        matched.push({
+          id: `live-plan-${q}`,
+          group: "Actions",
+          title: `Plan Trip to "${cleanQuery}"`,
+          subtitle: `Open AI Trip Planner pre-filled with ${cleanQuery}`,
+          href: `/planner?destination=${encodeURIComponent(cleanQuery)}`,
+          searchBlob: q,
+        });
+      }
+    }
+    return matched;
   }, [allEntries, query]);
 
   useEffect(() => {

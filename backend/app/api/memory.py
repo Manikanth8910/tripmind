@@ -1,4 +1,5 @@
 from typing import Optional
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
@@ -9,6 +10,7 @@ from app.models.db_models import (
     LearningEvent,
     MemoryRecord,
     SelectedJourney,
+    SharedMemoryBundle,
     TravelFeedback,
     TravelProfile,
     User,
@@ -19,6 +21,7 @@ from app.schemas.schemas import (
     MemoryRecallRequest,
     MemoryReflectRequest,
     MemoryRetainRequest,
+    SharedMemoryCreateRequest,
 )
 from app.services.hindsight_service import hindsight_service
 from app.services.persistence_service import persistence_service
@@ -543,6 +546,122 @@ def run_hyderabad_ooty_before_after_demo(
     }
 
 
+def _serialize_shared_bundle(b: SharedMemoryBundle) -> dict:
+    return {
+        "id": b.id,
+        "owner_id": b.owner_id,
+        "share_code": b.share_code,
+        "owner_name": b.owner_name,
+        "title": b.title,
+        "destination": b.destination,
+        "permission_scope": b.permission_scope or [],
+        "highlights": b.highlights or [],
+        "stay_tips": b.stay_tips or [],
+        "restaurant_tips": b.restaurant_tips or [],
+        "practical_tips": b.practical_tips or [],
+        "estimated_actual_budget": b.estimated_actual_budget,
+        "import_count": b.import_count or 0,
+        "created_at": b.created_at.isoformat() if b.created_at else None,
+    }
+
+
+@router.post("/api/memory/share", status_code=status.HTTP_201_CREATED)
+def create_shared_memory_bundle(
+    payload: SharedMemoryCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    code = f"TM-SHARE-{uuid.uuid4().hex[:6].upper()}"
+    bundle = SharedMemoryBundle(
+        owner_id=current_user.id,
+        share_code=code,
+        owner_name=current_user.name,
+        title=payload.title.strip(),
+        destination=payload.destination.strip(),
+        permission_scope=payload.permission_scope,
+        highlights=payload.highlights,
+        stay_tips=payload.stay_tips,
+        restaurant_tips=payload.restaurant_tips,
+        practical_tips=payload.practical_tips,
+        estimated_actual_budget=payload.estimated_actual_budget,
+        is_active=True,
+    )
+    db.add(bundle)
+    db.commit()
+    db.refresh(bundle)
+    return _serialize_shared_bundle(bundle)
+
+
+@router.get("/api/memory/shared")
+def list_shared_memory_bundles(
+    destination: Optional[str] = Query(default=None),
+    share_code: Optional[str] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    q = db.query(SharedMemoryBundle).filter(SharedMemoryBundle.is_active == True)
+    if share_code and share_code.strip():
+        q = q.filter(SharedMemoryBundle.share_code == share_code.strip().upper())
+    if destination and destination.strip():
+        q = q.filter(SharedMemoryBundle.destination.ilike(f"%{destination.strip()}%"))
+    items = q.order_by(SharedMemoryBundle.created_at.desc()).limit(30).all()
+    return {
+        "shared_memories": [_serialize_shared_bundle(b) for b in items],
+        "count": len(items),
+    }
+
+
+@router.post("/api/memory/shared/{share_code}/import")
+def import_shared_memory_bundle(
+    share_code: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    bundle = (
+        db.query(SharedMemoryBundle)
+        .filter(
+            SharedMemoryBundle.share_code == share_code.strip().upper(),
+            SharedMemoryBundle.is_active == True,
+        )
+        .first()
+    )
+    if not bundle:
+        raise HTTPException(status_code=404, detail="Shared travel memory bundle not found.")
+
+    parts: list[str] = [f"Shared friend memory for {bundle.destination} ({bundle.title}):"]
+    if bundle.stay_tips and "stays" in (bundle.permission_scope or []):
+        parts.append(f"Recommended stays: {'; '.join(bundle.stay_tips[:3])}.")
+    if bundle.restaurant_tips and "food" in (bundle.permission_scope or []):
+        parts.append(f"Dining picks: {'; '.join(bundle.restaurant_tips[:3])}.")
+    if bundle.highlights and "attractions" in (bundle.permission_scope or []):
+        parts.append(f"Top places: {'; '.join(bundle.highlights[:4])}.")
+    if bundle.practical_tips and "tips" in (bundle.permission_scope or []):
+        parts.append(f"Practical tips: {'; '.join(bundle.practical_tips[:3])}.")
+    if bundle.estimated_actual_budget:
+        parts.append(f"Reported real spend benchmark: ₹{int(bundle.estimated_actual_budget):,}.")
+
+    retained = hindsight_service.retain(
+        db=db,
+        user_id=current_user.id,
+        content=" ".join(parts),
+        memory_type="experience",
+        context="shared_travel_memory",
+        tags=[bundle.destination.lower(), "shared_memory"],
+        confidence_type="observed",
+        metadata={"share_code": bundle.share_code, "shared_by": bundle.owner_name},
+        source_experience=f"Shared by {bundle.owner_name} ({bundle.share_code})",
+        respect_privacy=True,
+    )
+    bundle.import_count = int(bundle.import_count or 0) + 1
+    db.commit()
+    db.refresh(bundle)
+    return {
+        "imported": True,
+        "bundle": _serialize_shared_bundle(bundle),
+        "retained_memory": retained,
+    }
+
+
 @router.post("/api/memory/demo/phase2-cycle")
 def run_phase2_learning_cycle_demo(
     journey_date: str = Query(default="2027-02-15"),
@@ -679,4 +798,120 @@ def run_phase2_learning_cycle_demo(
             "recommendations": goa_rec.get("recommendations"),
         },
         "reflection": reflection,
+    }
+
+
+def _serialize_shared_bundle(b: SharedMemoryBundle) -> dict:
+    return {
+        "id": b.id,
+        "owner_id": b.owner_id,
+        "share_code": b.share_code,
+        "owner_name": b.owner_name,
+        "title": b.title,
+        "destination": b.destination,
+        "permission_scope": b.permission_scope or [],
+        "highlights": b.highlights or [],
+        "stay_tips": b.stay_tips or [],
+        "restaurant_tips": b.restaurant_tips or [],
+        "practical_tips": b.practical_tips or [],
+        "estimated_actual_budget": b.estimated_actual_budget,
+        "import_count": b.import_count or 0,
+        "created_at": b.created_at.isoformat() if b.created_at else None,
+    }
+
+
+@router.post("/api/memory/share", status_code=status.HTTP_201_CREATED)
+def create_shared_memory_bundle(
+    payload: SharedMemoryCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    code = f"TM-SHARE-{uuid.uuid4().hex[:6].upper()}"
+    bundle = SharedMemoryBundle(
+        owner_id=current_user.id,
+        share_code=code,
+        owner_name=current_user.name,
+        title=payload.title.strip(),
+        destination=payload.destination.strip(),
+        permission_scope=payload.permission_scope,
+        highlights=payload.highlights,
+        stay_tips=payload.stay_tips,
+        restaurant_tips=payload.restaurant_tips,
+        practical_tips=payload.practical_tips,
+        estimated_actual_budget=payload.estimated_actual_budget,
+        is_active=True,
+    )
+    db.add(bundle)
+    db.commit()
+    db.refresh(bundle)
+    return _serialize_shared_bundle(bundle)
+
+
+@router.get("/api/memory/shared")
+def list_shared_memory_bundles(
+    destination: Optional[str] = Query(default=None),
+    share_code: Optional[str] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    q = db.query(SharedMemoryBundle).filter(SharedMemoryBundle.is_active == True)
+    if share_code and share_code.strip():
+        q = q.filter(SharedMemoryBundle.share_code == share_code.strip().upper())
+    if destination and destination.strip():
+        q = q.filter(SharedMemoryBundle.destination.ilike(f"%{destination.strip()}%"))
+    items = q.order_by(SharedMemoryBundle.created_at.desc()).limit(30).all()
+    return {
+        "shared_memories": [_serialize_shared_bundle(b) for b in items],
+        "count": len(items),
+    }
+
+
+@router.post("/api/memory/shared/{share_code}/import")
+def import_shared_memory_bundle(
+    share_code: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    bundle = (
+        db.query(SharedMemoryBundle)
+        .filter(
+            SharedMemoryBundle.share_code == share_code.strip().upper(),
+            SharedMemoryBundle.is_active == True,
+        )
+        .first()
+    )
+    if not bundle:
+        raise HTTPException(status_code=404, detail="Shared travel memory bundle not found.")
+
+    parts: list[str] = [f"Shared friend memory for {bundle.destination} ({bundle.title}):"]
+    if bundle.stay_tips and "stays" in (bundle.permission_scope or []):
+        parts.append(f"Recommended stays: {'; '.join(bundle.stay_tips[:3])}.")
+    if bundle.restaurant_tips and "food" in (bundle.permission_scope or []):
+        parts.append(f"Dining picks: {'; '.join(bundle.restaurant_tips[:3])}.")
+    if bundle.highlights and "attractions" in (bundle.permission_scope or []):
+        parts.append(f"Top places: {'; '.join(bundle.highlights[:4])}.")
+    if bundle.practical_tips and "tips" in (bundle.permission_scope or []):
+        parts.append(f"Practical tips: {'; '.join(bundle.practical_tips[:3])}.")
+    if bundle.estimated_actual_budget:
+        parts.append(f"Reported real spend benchmark: ₹{int(bundle.estimated_actual_budget):,}.")
+
+    retained = hindsight_service.retain(
+        db=db,
+        user_id=current_user.id,
+        content=" ".join(parts),
+        memory_type="experience",
+        context="shared_travel_memory",
+        tags=[bundle.destination.lower(), "shared_memory"],
+        confidence_type="observed",
+        metadata={"share_code": bundle.share_code, "shared_by": bundle.owner_name},
+        source_experience=f"Shared by {bundle.owner_name} ({bundle.share_code})",
+        respect_privacy=True,
+    )
+    bundle.import_count = int(bundle.import_count or 0) + 1
+    db.commit()
+    db.refresh(bundle)
+    return {
+        "imported": True,
+        "bundle": _serialize_shared_bundle(bundle),
+        "retained_memory": retained,
     }

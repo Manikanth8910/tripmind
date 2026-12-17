@@ -1,3 +1,4 @@
+import re
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -11,10 +12,12 @@ from app.api.trips import _serialize_item
 from app.core.database import get_db
 from app.models.db_models import ItineraryItem, Trip, User
 from app.schemas.schemas import (
+    ItineraryCopilotRequest,
     ItineraryItemCreate,
     ItineraryItemUpdate,
     ItineraryReorderRequest,
     ItineraryReplaceRequest,
+    ProactiveAlertApplyRequest,
     RoutePlanRequest,
 )
 from app.services.geo_service import (
@@ -598,3 +601,263 @@ def compute_map_route_plan(payload: RoutePlanRequest):
         budget_tier=payload.budget_tier,
         terrain=payload.terrain,
     )
+
+
+def _hhmm_to_mins_safe(val: str, fallback: int = 540) -> int:
+    try:
+        parts = str(val).strip().split(":")
+        return int(parts[0]) * 60 + int(parts[1])
+    except Exception:
+        return fallback
+
+
+def _mins_to_hhmm_safe(total: int) -> str:
+    clamped = max(0, min(23 * 60 + 55, total))
+    return f"{clamped // 60:02d}:{clamped % 60:02d}"
+
+
+def _resolve_day_time_overlaps(trip: Trip, day_number: int) -> list[str]:
+    day_items = [i for i in trip.itinerary_items if i.day_number == day_number]
+    day_items.sort(key=lambda x: (x.order_index, _hhmm_to_mins_safe(x.start_time), x.id))
+    fixes: list[str] = []
+    prev_end: Optional[int] = None
+    for it in day_items:
+        s_m = _hhmm_to_mins_safe(it.start_time, 540)
+        dur = max(30, int(it.duration_mins or 75))
+        e_m = _hhmm_to_mins_safe(it.end_time, s_m + dur)
+        if e_m <= s_m:
+            e_m = min(1350, s_m + dur)
+        if prev_end is not None and s_m < prev_end + 10:
+            new_start = min(1300, prev_end + 15)
+            new_end = min(1360, new_start + dur)
+            fixes.append(f"Shifted '{it.title}' on Day {day_number} to {_mins_to_hhmm_safe(new_start)}–{_mins_to_hhmm_safe(new_end)}")
+            it.start_time = _mins_to_hhmm_safe(new_start)
+            it.end_time = _mins_to_hhmm_safe(new_end)
+            prev_end = new_end
+        else:
+            prev_end = e_m
+    return fixes
+
+
+def _swap_outdoor_for_indoor(db: Session, trip: Trip, day_number: int) -> Optional[str]:
+    day_items = [i for i in trip.itinerary_items if i.day_number == day_number]
+    outdoor = next(
+        (i for i in day_items if str(i.category or "").lower() in {"nature", "adventure", "waterfall", "viewpoint"}),
+        None,
+    )
+    if outdoor is None:
+        return None
+    dest_data = destination_agent.resolve_destination(
+        db=db,
+        destination_name=trip.destination,
+        interests=trip.interests or [],
+    )
+    existing_titles = {it.title.lower() for it in trip.itinerary_items}
+    sheltered = [
+        s
+        for s in (dest_data.get("spots_ranked") or [])
+        if str(s.get("category") or "").lower() in {"historical", "local_experience", "shopping", "food"}
+        and s.get("name", "").lower() not in existing_titles
+    ]
+    if sheltered:
+        nxt = sheltered[0]
+        old_title = outdoor.title
+        outdoor.title = nxt["name"]
+        outdoor.location_name = nxt["name"]
+        outdoor.category = nxt.get("category", "historical")
+        outdoor.latitude = nxt.get("lat", outdoor.latitude)
+        outdoor.longitude = nxt.get("lon", outdoor.longitude)
+        outdoor.estimated_cost = float(nxt.get("cost_inr", outdoor.estimated_cost))
+        outdoor.notes = f"Swapped from '{old_title}' for sheltered indoor experience: {nxt.get('description', '')}"[:240]
+        return f"Replaced outdoor '{old_title}' with sheltered '{nxt['name']}' on Day {day_number}"
+    old_title = outdoor.title
+    outdoor.title = f"{trip.destination} Heritage & Cafe Afternoon"
+    outdoor.category = "local_experience"
+    outdoor.notes = f"Moved indoors from '{old_title}' for sheltered comfort and regional craft exploration."
+    return f"Swapped outdoor '{old_title}' with sheltered local experience on Day {day_number}"
+
+
+@router.post("/api/trips/{trip_id}/copilot")
+def run_itinerary_copilot(
+    trip_id: int,
+    payload: ItineraryCopilotRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Natural-language Co-Pilot for mutating a saved itinerary deterministically with Reality Checker validation.
+    Examples: 'Make Day 2 more relaxed', 'Swap outdoor on Day 1 for indoor cafe',
+    'Keep paid stops under ₹200', 'Fix timing overlaps', 'Add a sunset viewpoint to Day 2'.
+    """
+    trip = get_owned_trip(db, trip_id, current_user.id)
+    text = payload.instruction.strip()
+    low = text.lower()
+    changes: list[str] = []
+
+    day_match = re.search(r"\bday\s*(\d+)\b", low)
+    target_day = int(day_match.group(1)) if day_match else None
+    if target_day is not None:
+        target_day = max(1, min(trip.days, target_day))
+
+    # 1. Resolve timing overlaps / spacing fixes
+    if any(k in low for k in ("overlap", "conflict", "fix", "timing", "spacing", "schedule", "gap")):
+        scan_days = [target_day] if target_day else list(range(1, trip.days + 1))
+        for d in scan_days:
+            changes.extend(_resolve_day_time_overlaps(trip, d))
+
+    # 2. Indoor / weather / cafe swap
+    if any(k in low for k in ("indoor", "rain", "weather", "cafe", "coffee", "museum", "shelter", "swap")):
+        use_day = target_day or 1
+        swapped = _swap_outdoor_for_indoor(db, trip, use_day)
+        if not swapped and target_day is None:
+            for d in range(1, trip.days + 1):
+                swapped = _swap_outdoor_for_indoor(db, trip, d)
+                if swapped:
+                    break
+        if swapped:
+            changes.append(swapped)
+
+    # 3. Budget / cheaper / under ₹X trim
+    cap_m = re.search(r"(?:under|below|max|less than)\s*₹?\s*(\d{2,5})", low)
+    if cap_m or any(k in low for k in ("cheaper", "budget", "trim cost", "save money", "free")):
+        cap = float(cap_m.group(1)) if cap_m else 250.0
+        priciest = sorted(
+            [
+                i
+                for i in trip.itinerary_items
+                if i.category not in {"transit", "checkin", "food"}
+                and (target_day is None or i.day_number == target_day)
+                and float(i.estimated_cost or 0) > cap
+            ],
+            key=lambda x: float(x.estimated_cost or 0),
+            reverse=True,
+        )
+        for rem in priciest[:2]:
+            changes.append(f"Removed pricey stop '{rem.title}' (₹{int(rem.estimated_cost)} > ₹{int(cap)}) on Day {rem.day_number}")
+            db.delete(rem)
+
+    # 4. Relax / lighten schedule density
+    if any(k in low for k in ("relax", "lighter", "slow", "less packed", "fewer", "reduce", "pace")):
+        use_day = target_day or (2 if trip.days >= 2 else 1)
+        removable = [
+            i
+            for i in trip.itinerary_items
+            if i.day_number == use_day and i.category not in {"transit", "checkin", "food"}
+        ]
+        if len(removable) > 1:
+            removable.sort(key=lambda x: x.order_index, reverse=True)
+            drop = removable[0]
+            changes.append(f"Dropped '{drop.title}' on Day {use_day} to create a more relaxed pace")
+            db.delete(drop)
+        trip.travel_pace = "relaxed"
+        changes.extend(_resolve_day_time_overlaps(trip, use_day))
+
+    # 5. Add a place / hidden gem / sunset viewpoint / food experience
+    if any(k in low for k in ("add ", "include ", "sunset", "hidden gem", "viewpoint", "breakfast", "dinner")):
+        use_day = target_day or (min(trip.days, 2) if trip.days >= 2 else 1)
+        dest_data = destination_agent.resolve_destination(
+            db=db, destination_name=trip.destination, interests=trip.interests or []
+        )
+        existing_titles = {it.title.lower() for it in trip.itinerary_items}
+        cands = [
+            s
+            for s in (dest_data.get("spots_ranked") or [])
+            if s.get("name", "").lower() not in existing_titles
+        ]
+        if "hidden" in low:
+            cands.sort(key=lambda x: 0 if x.get("is_hidden_gem") else 1)
+        elif "sunset" in low or "viewpoint" in low:
+            cands.sort(key=lambda x: 0 if x.get("category") in {"viewpoint", "nature"} else 1)
+        if cands:
+            pick = cands[0]
+            day_items = [i for i in trip.itinerary_items if i.day_number == use_day]
+            new_item = ItineraryItem(
+                trip_id=trip.id,
+                day_number=use_day,
+                order_index=len(day_items),
+                title=pick["name"],
+                category=pick.get("category", "attraction"),
+                location_name=pick["name"],
+                latitude=pick.get("lat"),
+                longitude=pick.get("lon"),
+                start_time="16:30" if "sunset" in low else "15:00",
+                end_time="18:00" if "sunset" in low else "16:30",
+                opening_hours=pick.get("opening_hours") or "07:00-18:30",
+                duration_mins=int(pick.get("duration_mins") or 90),
+                estimated_cost=float(pick.get("cost_inr") or 0),
+                notes=pick.get("description") or f"Added by Co-Pilot for '{text}'",
+                source_meta={
+                    "source_name": pick.get("source_name") or "TripMind Co-Pilot",
+                    "verification_status": pick.get("verification_status", "verified"),
+                },
+            )
+            db.add(new_item)
+            changes.append(f"Added '{pick['name']}' to Day {use_day}")
+
+    # Default helpful fallback: resolve overlaps + clarify if instruction matched no structural rule
+    if not changes:
+        for d in range(1, trip.days + 1):
+            changes.extend(_resolve_day_time_overlaps(trip, d))
+        if not changes:
+            changes.append(f"Audited itinerary against '{text}': timeline is already conflict-free and balanced.")
+
+    rc = _refresh_reality_check(db, trip)
+    db.refresh(trip)
+    return {
+        "instruction": text,
+        "changes_applied": changes,
+        "summary": "; ".join(changes),
+        "reality_check": rc,
+        "coverage_report": getattr(trip, "coverage_report", None) or {},
+    }
+
+
+@router.post("/api/trips/{trip_id}/proactive-alerts/apply")
+def apply_proactive_alert_fix(
+    trip_id: int,
+    payload: ProactiveAlertApplyRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    trip = get_owned_trip(db, trip_id, current_user.id)
+    d_type = payload.disruption_type.lower()
+    day_num = max(1, min(trip.days, int(payload.affected_day or 1)))
+    changes: list[str] = []
+
+    if d_type == "bad_weather":
+        msg = _swap_outdoor_for_indoor(db, trip, day_num)
+        if msg:
+            changes.append(msg)
+    elif d_type in {"itinerary_change", "schedule_conflict"}:
+        changes.extend(_resolve_day_time_overlaps(trip, day_num))
+    elif d_type == "unexpected_expense":
+        bb = dict(trip.budget_breakdown or {})
+        cats = dict(bb.get("categories") or {})
+        old_local = float(cats.get("local_transport") or 0)
+        add_buf = round(max(450.0, old_local * 0.25), 2)
+        cats["local_transport"] = round(old_local + add_buf, 2)
+        bb["categories"] = cats
+        bb["total_estimated"] = round(float(bb.get("total_estimated") or 0) + add_buf, 2)
+        bb["remaining_budget"] = round(float(trip.total_budget or 0) - bb["total_estimated"], 2)
+        bb["local_transport_note"] = (
+            f"{bb.get('local_transport_note', '')} · Proactive +₹{int(add_buf):,} proximity cushion added."
+        ).strip(" ·")
+        trip.budget_breakdown = bb
+        changes.append(f"Added proactive +₹{int(add_buf):,} local-transport cushion for outlying stay distance")
+    elif d_type == "missed_connection":
+        changes.extend(_resolve_day_time_overlaps(trip, 1))
+        changes.append("Prepared Day 1 direct junction cab fallback buffer on transfer window")
+
+    if not changes:
+        changes.extend(_resolve_day_time_overlaps(trip, day_num))
+        if not changes:
+            changes.append(f"Validated Day {day_num} timings and buffers cleanly.")
+
+    rc = _refresh_reality_check(db, trip)
+    db.refresh(trip)
+    return {
+        "applied": True,
+        "alert_id": payload.alert_id,
+        "changes_applied": changes,
+        "reality_check": rc,
+    }

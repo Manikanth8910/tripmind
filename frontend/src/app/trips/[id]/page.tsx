@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -31,6 +32,17 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ExternalLink,
+} from "lucide-react";
+import {
+  CheckCircle2 as CheckCircleIcon,
+  Ban as BanIcon,
+  RotateCcw as ResetIcon,
+  Wand2 as CopilotIcon,
+  Download as DownloadIcon,
+  Printer as PrinterIcon,
+  PhoneCall as HelplineIcon,
+  WifiOff as OfflineIcon,
+  Calendar as CalendarIcon,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { MapPinPoint, TravelMapCanvas } from "@/components/TravelMapCanvas";
@@ -293,6 +305,16 @@ export default function TripDetailsPage() {
   const [addTargetDayByPlace, setAddTargetDayByPlace] = useState<Record<string, number>>({});
   const [refreshingResearch, setRefreshingResearch] = useState(false);
 
+  // Item check-off, AI Co-Pilot, Proactive Fix, Offline & Pocket Pass state
+  const [updatingItemId, setUpdatingItemId] = useState<number | null>(null);
+  const [copilotPrompt, setCopilotPrompt] = useState("");
+  const [copilotBusy, setCopilotBusy] = useState(false);
+  const [copilotLastSummary, setCopilotLastSummary] = useState<string | null>(null);
+  const [applyingAlertId, setApplyingAlertId] = useState<string | null>(null);
+  const [isOfflineCached, setIsOfflineCached] = useState(false);
+  const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
+  const [showPocketPass, setShowPocketPass] = useState(false);
+
   // Add itinerary item state
   const [newDay, setNewDay] = useState(2);
   const [newTitle, setNewTitle] = useState("");
@@ -331,10 +353,42 @@ export default function TripDetailsPage() {
   const [fbMatchedOk, setFbMatchedOk] = useState(true);
   const [fbAgainOk, setFbAgainOk] = useState(true);
 
+  const [proactiveAlerts, setProactiveAlerts] = useState<
+    Array<{
+      id: string;
+      disruption_type: string;
+      severity: string;
+      affected_day: number;
+      title: string;
+      description: string;
+      recommendation: string;
+      is_live: boolean;
+    }>
+  >([]);
+  const [outcomeComp, setOutcomeComp] = useState<{
+    planned_total: number;
+    actual_logged_total: number;
+    rows: Array<{
+      dimension: string;
+      planned_label: string;
+      actual_label: string;
+      variance: number;
+      has_actual: boolean;
+    }>;
+    insights: string[];
+  } | null>(null);
+  const [learningOutcome, setLearningOutcome] = useState(false);
+
   const loadTrip = useCallback(async () => {
     try {
-      const data = await apiRequest<TripDetail>(`/api/trips/${tripId}`);
+      const [data, alertsRes, outcomeRes] = await Promise.all([
+        apiRequest<TripDetail>(`/api/trips/${tripId}`),
+        apiRequest<{ alerts: typeof proactiveAlerts }>(`/api/trips/${tripId}/proactive-alerts`).catch(() => null),
+        apiRequest<NonNullable<typeof outcomeComp>>(`/api/trips/${tripId}/outcome-comparison`).catch(() => null),
+      ]);
       setTrip(data);
+      if (alertsRes?.alerts) setProactiveAlerts(alertsRes.alerts);
+      if (outcomeRes) setOutcomeComp(outcomeRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load trip.");
     } finally {
@@ -342,9 +396,203 @@ export default function TripDetailsPage() {
     }
   }, [tripId]);
 
+  const handleLearnFromOutcome = async () => {
+    setLearningOutcome(true);
+    try {
+      const res = await apiRequest<{ comparison: NonNullable<typeof outcomeComp> }>(
+        `/api/trips/${tripId}/outcome-comparison/learn`,
+        { method: "POST" }
+      );
+      if (res.comparison) setOutcomeComp(res.comparison);
+      setToast("Planned vs Actual outcome lessons retained & reflected in Hindsight Digital Twin.");
+      await loadTrip();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to retain outcome learnings.");
+    } finally {
+      setLearningOutcome(false);
+    }
+  };
+
   useEffect(() => {
     loadTrip();
   }, [loadTrip]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.body.classList.toggle("pocket-pass-open", showPocketPass);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && showPocketPass) setShowPocketPass(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.classList.remove("pocket-pass-open");
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showPocketPass]);
+
+  useEffect(() => {
+    if (!trip || isOfflineCached) return;
+    try {
+      const savedAt = new Date().toISOString();
+      localStorage.setItem(
+        `tripmind_offline_trip_${tripId}`,
+        JSON.stringify({ savedAt, trip })
+      );
+      setOfflineSavedAt(savedAt);
+    } catch {
+      // Ignore storage quota errors in restricted browsers
+    }
+  }, [trip, tripId, isOfflineCached]);
+
+  useEffect(() => {
+    if (trip || !error) return;
+    try {
+      const raw = localStorage.getItem(`tripmind_offline_trip_${tripId}`);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { savedAt?: string; trip?: TripDetail };
+      if (parsed?.trip) {
+        setTrip(parsed.trip);
+        setIsOfflineCached(true);
+        setOfflineSavedAt(parsed.savedAt || null);
+        setError(null);
+      }
+    } catch {
+      // Leave network error intact if cached snapshot is invalid
+    }
+  }, [trip, error, tripId]);
+
+  const handleUpdateItemStatus = async (
+    itemId: number,
+    nextStatus: "planned" | "completed" | "skipped"
+  ) => {
+    setUpdatingItemId(itemId);
+    setError(null);
+    try {
+      await apiRequest(`/api/itinerary/${itemId}`, {
+        method: "PUT",
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      setToast(
+        nextStatus === "completed"
+          ? "Activity checked off — Planned vs Actual metrics updated."
+          : nextStatus === "skipped"
+          ? "Activity marked skipped — Outcome Learning Engine recalibrated."
+          : "Activity reset to planned."
+      );
+      await loadTrip();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update activity status.");
+    } finally {
+      setUpdatingItemId(null);
+    }
+  };
+
+  const handleRunCopilot = async (preset?: string) => {
+    const instruction = (preset ?? copilotPrompt).trim();
+    if (!instruction) return;
+    setCopilotBusy(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{
+        instruction: string;
+        changes_applied: string[];
+        summary: string;
+      }>(`/api/trips/${tripId}/copilot`, {
+        method: "POST",
+        body: JSON.stringify({ instruction }),
+      });
+      setCopilotLastSummary(res.summary);
+      setToast(`Co-Pilot updated itinerary: ${res.summary}`);
+      if (!preset) setCopilotPrompt("");
+      await loadTrip();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "AI Co-Pilot could not modify the itinerary.");
+    } finally {
+      setCopilotBusy(false);
+    }
+  };
+
+  const handleApplyProactiveFix = async (alertObj: {
+    id: string;
+    disruption_type?: string;
+    affected_day?: number;
+  }) => {
+    setApplyingAlertId(alertObj.id);
+    setError(null);
+    try {
+      const res = await apiRequest<{
+        applied: boolean;
+        changes_applied: string[];
+      }>(`/api/trips/${tripId}/proactive-alerts/apply`, {
+        method: "POST",
+        body: JSON.stringify({
+          alert_id: alertObj.id,
+          disruption_type: alertObj.disruption_type || "itinerary_change",
+          affected_day: alertObj.affected_day || 1,
+        }),
+      });
+      const summary = (res.changes_applied || []).join("; ") || "Proactive adjustment applied.";
+      setToast(`Autonomous Fix Applied: ${summary}`);
+      await loadTrip();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply proactive fix.");
+    } finally {
+      setApplyingAlertId(null);
+    }
+  };
+
+  const handleDownloadIcs = () => {
+    if (!trip) return;
+    const baseDate = new Date(`${trip.start_date}T00:00:00`);
+    const validBase = Number.isNaN(baseDate.getTime()) ? new Date() : baseDate;
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    const fmtDate = (d: Date) =>
+      `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+    const fmtTime = (hhmm: string, fallback: string) => {
+      const clean = (hhmm || fallback).replace(/[^0-9]/g, "");
+      return `${clean.slice(0, 4).padEnd(4, "0")}00`;
+    };
+    const esc = (s: string) =>
+      (s || "").replaceAll("\\", "\\\\").replaceAll(";", "\\;").replaceAll(",", "\\,").replaceAll("\n", "\\n");
+
+    const lines = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//TripMind//Travel Intelligence Platform//EN",
+      `X-WR-CALNAME:${esc(trip.title)}`,
+    ];
+
+    for (const item of trip.itinerary_items) {
+      const dayDate = new Date(validBase);
+      dayDate.setDate(validBase.getDate() + Math.max(0, (item.day_number || 1) - 1));
+      const dStr = fmtDate(dayDate);
+      const dtStart = `${dStr}T${fmtTime(item.start_time, "09:00")}`;
+      const dtEnd = `${dStr}T${fmtTime(item.end_time, "10:30")}`;
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:tripmind-${trip.id}-item-${item.id}@tripmind.local`,
+        `DTSTART:${dtStart}`,
+        `DTEND:${dtEnd}`,
+        `SUMMARY:${esc(`Day ${item.day_number}: ${item.title}`)}`,
+        `LOCATION:${esc(item.location_name || trip.destination)}`,
+        `DESCRIPTION:${esc(`${item.notes || ""}${item.estimated_cost ? ` (Est. INR ${item.estimated_cost})` : ""}`)}`,
+        "END:VEVENT"
+      );
+    }
+    lines.push("END:VCALENDAR");
+
+    const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const slug = (trip.destination || "trip").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    a.href = url;
+    a.download = `${slug}-tripmind-itinerary.ics`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setToast(`Exported ${trip.itinerary_items.length} calendar events (.ics) for ${trip.destination}.`);
+  };
 
   const handleSwitchTier = async (tier: "budget" | "balanced" | "comfort") => {
     try {
@@ -699,7 +947,27 @@ export default function TripDetailsPage() {
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2 no-print">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="bg-[#FFFCF5]/95 text-[#30251F] border-transparent hover:bg-[#F1EBDD]"
+                  onClick={() => setShowPocketPass(true)}
+                >
+                  <HelplineIcon className="h-3.5 w-3.5" />
+                  Pocket Pass / Print
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="bg-[#FFFCF5]/95 text-[#30251F] border-transparent hover:bg-[#F1EBDD]"
+                  onClick={handleDownloadIcs}
+                >
+                  <DownloadIcon className="h-3.5 w-3.5" />
+                  Export .ICS
+                </Button>
                 <Link href={`/budget?tripId=${trip.id}`}>
                   <Button
                     size="sm"
@@ -1021,6 +1289,75 @@ export default function TripDetailsPage() {
           <div className="grid lg:grid-cols-12 gap-7 items-start">
             <div className="lg:col-span-7 space-y-6">
               {/* Day-by-Day Collapsible Timeline */}
+              {/* AI Itinerary Co-Pilot Bar */}
+              <Card className="no-print border-[#D5C5AA] bg-[#FFFCF5]">
+                <CardContent className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <SectionLabel>Natural-Language Co-Pilot</SectionLabel>
+                      <h3 className="font-editorial text-xl text-[#30251F] mt-0.5 flex items-center gap-2">
+                        <CopilotIcon className="h-4 w-4 text-[#A77B55]" />
+                        Modify Schedule with Plain English
+                      </h3>
+                    </div>
+                    {isOfflineCached && (
+                      <Badge variant="amber">
+                        <OfflineIcon className="h-3 w-3 mr-1" /> Offline Cached Copy
+                      </Badge>
+                    )}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleRunCopilot();
+                    }}
+                    className="flex flex-wrap gap-2"
+                  >
+                    <Input
+                      value={copilotPrompt}
+                      onChange={(e) => setCopilotPrompt(e.target.value)}
+                      placeholder="e.g. 'Make Day 2 more relaxed', 'Swap outdoor on Day 1 for indoor cafe', 'Keep paid stops under ₹200'"
+                      className="flex-1 min-w-[240px]"
+                      disabled={copilotBusy || isOfflineCached}
+                    />
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      disabled={copilotBusy || !copilotPrompt.trim() || isOfflineCached}
+                    >
+                      <CopilotIcon className="h-3.5 w-3.5" />
+                      {copilotBusy ? "Applying..." : "Run Co-Pilot"}
+                    </Button>
+                  </form>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-[#75675A] mr-1">Quick adjustments:</span>
+                    {[
+                      "Make Day 2 more relaxed",
+                      "Swap outdoor on Day 1 for indoor cafe",
+                      "Fix timing overlaps",
+                      "Keep paid stops under ₹200",
+                      "Add a hidden gem to Day 2",
+                    ].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={copilotBusy || isOfflineCached}
+                        onClick={() => handleRunCopilot(preset)}
+                        className="px-2.5 py-1 rounded-full border border-[#D5C5AA] bg-[#F8F4EA] text-[#30251F] hover:border-[#A77B55] hover:bg-[#F1EBDD] transition-colors disabled:opacity-50"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  {copilotLastSummary && (
+                    <div className="p-2.5 rounded-xl bg-[#EEF0E6]/85 border border-[#D6DAC9] text-xs text-[#454E35]">
+                      <span className="font-semibold">Last Co-Pilot change:</span> {copilotLastSummary}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
               <Card>
                 <CardHeader className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D5C5AA]/75">
                   <div>
@@ -1230,9 +1567,73 @@ export default function TripDetailsPage() {
                                                 <Badge variant="default" className="text-[10px]">
                                                   {formatCategoryLabel(item.category)}
                                                 </Badge>
+                                                {item.status === "completed" && (
+                                                  <Badge variant="olive" className="text-[10px]">
+                                                    Completed
+                                                  </Badge>
+                                                )}
+                                                {item.status === "skipped" && (
+                                                  <Badge variant="amber" className="text-[10px]">
+                                                    Skipped
+                                                  </Badge>
+                                                )}
                                               </div>
 
-                                              <div className="flex items-center gap-0.5 shrink-0">
+                                              <div className="flex items-center gap-0.5 shrink-0 no-print">
+                                                {item.category !== "transit" && item.category !== "checkin" && (
+                                                  <>
+                                                    <button
+                                                      type="button"
+                                                      title="Mark Completed (updates Outcome Learning)"
+                                                      aria-label={`Mark ${item.title} Completed`}
+                                                      disabled={updatingItemId === item.id || isOfflineCached}
+                                                      onClick={() =>
+                                                        handleUpdateItemStatus(
+                                                          item.id,
+                                                          item.status === "completed" ? "planned" : "completed"
+                                                        )
+                                                      }
+                                                      className={`p-1 rounded-md transition-colors ${
+                                                        item.status === "completed"
+                                                          ? "bg-[#EEF0E6] text-[#5B6647]"
+                                                          : "text-[#75675A] hover:text-[#5B6647] hover:bg-[#F1EBDD]"
+                                                      }`}
+                                                    >
+                                                      <CheckCircleIcon className="h-3.5 w-3.5" />
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      title="Mark Skipped (logs pacing variance)"
+                                                      aria-label={`Mark ${item.title} Skipped`}
+                                                      disabled={updatingItemId === item.id || isOfflineCached}
+                                                      onClick={() =>
+                                                        handleUpdateItemStatus(
+                                                          item.id,
+                                                          item.status === "skipped" ? "planned" : "skipped"
+                                                        )
+                                                      }
+                                                      className={`p-1 rounded-md transition-colors ${
+                                                        item.status === "skipped"
+                                                          ? "bg-[#F7EFE4] text-[#9E5E24]"
+                                                          : "text-[#75675A] hover:text-[#9E5E24] hover:bg-[#F1EBDD]"
+                                                      }`}
+                                                    >
+                                                      <BanIcon className="h-3.5 w-3.5" />
+                                                    </button>
+                                                    {(item.status === "completed" || item.status === "skipped") && (
+                                                      <button
+                                                        type="button"
+                                                        title="Reset status to Planned"
+                                                        aria-label={`Reset ${item.title} status`}
+                                                        disabled={updatingItemId === item.id || isOfflineCached}
+                                                        onClick={() => handleUpdateItemStatus(item.id, "planned")}
+                                                        className="p-1 rounded-md text-[#75675A] hover:text-[#30251F] hover:bg-[#F1EBDD]"
+                                                      >
+                                                        <ResetIcon className="h-3 w-3" />
+                                                      </button>
+                                                    )}
+                                                  </>
+                                                )}
                                                 <button
                                                   onClick={() => handleMoveItem(dayNum, item.id, -1)}
                                                   className="p-1.5 rounded-full text-[#75675A] hover:text-[#30251F] hover:bg-[#F1EBDD] cursor-pointer"
@@ -1760,6 +2161,122 @@ export default function TripDetailsPage() {
                   </form>
                 </CardContent>
               </Card>
+
+              {/* Proactive Disruption Intelligence */}
+              <Card>
+                <CardHeader className="border-b border-[#E6DDCF]">
+                  <SectionLabel>Proactive Risk Radar</SectionLabel>
+                  <h3 className="font-editorial text-xl text-[#30251F] mt-0.5">
+                    Proactive Disruption Intelligence ({proactiveAlerts.length})
+                  </h3>
+                </CardHeader>
+                <CardContent className="pt-5 space-y-2.5 text-xs">
+                  {proactiveAlerts.length === 0 ? (
+                    <StatusNotice
+                      type="success"
+                      message="No weather, rail connection buffer, or stay proximity hazards flagged."
+                    />
+                  ) : (
+                    proactiveAlerts.map((al) => (
+                      <div
+                        key={al.id}
+                        className="p-3 rounded-xl bg-[#F7EFE4] border border-[#E6D3BC] space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#30251F]">{al.title}</span>
+                          <Badge variant={al.severity === "high" ? "rose" : "amber"} className="text-[10px]">
+                            {al.severity}
+                          </Badge>
+                        </div>
+                        <p className="text-[#75675A]">{al.description}</p>
+                        <p className="text-[#5B6647] font-medium">Recommended: {al.recommendation}</p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 no-print">
+                          <Link
+                            href={`/rescue?tripId=${trip.id}`}
+                            className="inline-block text-[11px] font-medium text-[#A77B55] hover:underline"
+                          >
+                            Prepare Recovery Plan →
+                          </Link>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={applyingAlertId === al.id || isOfflineCached}
+                            onClick={() =>
+                              handleApplyProactiveFix(
+                                al as { id: string; disruption_type?: string; affected_day?: number }
+                              )
+                            }
+                            className="h-7 text-[11px] px-2.5"
+                          >
+                            <CopilotIcon className="h-3 w-3" />
+                            {applyingAlertId === al.id ? "Applying..." : "Apply Autonomous Fix"}
+                          </Button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* Planned vs Actual Outcome Learning Engine */}
+              {outcomeComp && (
+                <Card>
+                  <CardHeader className="border-b border-[#E6DDCF]">
+                    <SectionLabel>Outcome Learning Engine</SectionLabel>
+                    <h3 className="font-editorial text-xl text-[#30251F] mt-0.5">
+                      Planned vs Actual Trip Outcome
+                    </h3>
+                  </CardHeader>
+                  <CardContent className="pt-5 space-y-3 text-xs tabular-nums">
+                    <div className="space-y-1.5">
+                      {outcomeComp.rows.map((r) => (
+                        <div
+                          key={r.dimension}
+                          className="p-2.5 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] flex items-center justify-between gap-2"
+                        >
+                          <div>
+                            <p className="font-medium text-[#30251F]">{r.dimension}</p>
+                            <p className="text-[11px] text-[#75675A]">
+                              Planned: {r.planned_label}
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="font-semibold text-[#30251F]">{r.actual_label}</p>
+                            {r.has_actual && r.variance !== 0 && (
+                              <p
+                                className={`text-[11px] ${
+                                  r.variance > 0 ? "text-[#8F4133]" : "text-[#5B6647]"
+                                }`}
+                              >
+                                {r.variance > 0 ? `+${r.variance}` : r.variance} variance
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="p-3 rounded-xl bg-[#EEF0E6]/70 border border-[#D6DAC9] space-y-1">
+                      {outcomeComp.insights.map((ins, i) => (
+                        <p key={i} className="text-[#454E35]">
+                          • {ins}
+                        </p>
+                      ))}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="w-full"
+                      disabled={learningOutcome}
+                      onClick={handleLearnFromOutcome}
+                    >
+                      <Brain className="h-3.5 w-3.5" />
+                      {learningOutcome ? "Calibrating Digital Twin..." : "Retain Planned-vs-Actual Lesson → Hindsight"}
+                    </Button>
+                  </CardContent>
+                </Card>
+              )}
             </div>
           </div>
 
@@ -2230,8 +2747,178 @@ export default function TripDetailsPage() {
               </div>
             );
           })()}
+
+          {/* Offline Cache Status Strip */}
+          {offlineSavedAt && (
+            <div className="no-print p-3 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] flex flex-wrap items-center justify-between gap-2 text-xs text-[#75675A]">
+              <span className="flex items-center gap-1.5">
+                <CalendarIcon className="h-3.5 w-3.5 text-[#A77B55]" />
+                {isOfflineCached
+                  ? `Offline Pocket Mode active · loaded local snapshot saved ${new Date(offlineSavedAt).toLocaleString()}`
+                  : `Offline Pocket Pass synced locally (${new Date(offlineSavedAt).toLocaleTimeString()})`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadIcs}
+                  className="text-[#30251F] font-medium hover:underline"
+                >
+                  Download .ICS
+                </button>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={() => setShowPocketPass(true)}
+                  className="text-[#A77B55] font-medium hover:underline"
+                >
+                  Open Emergency Pocket Pass →
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
+
+      {/* Offline Emergency Pocket Rescue Pass & Print Modal (Portaled outside AppShell transform) */}
+      {trip &&
+        showPocketPass &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Offline Emergency Pocket Rescue Pass"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowPocketPass(false);
+            }}
+            className="pocket-pass-portal-root fixed inset-0 z-50 bg-[#30251F]/55 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div className="print-pass-surface bg-[#FFFCF5] border border-[#D5C5AA] rounded-2xl max-w-3xl w-full max-h-[88vh] overflow-y-auto shadow-2xl p-6 space-y-5 text-xs text-[#30251F]">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E6DDCF] pb-4">
+                <div>
+                  <SectionLabel>Offline Emergency Pocket Pass</SectionLabel>
+                  <h2 className="font-editorial text-2xl text-[#30251F] mt-1">
+                    {trip.title}
+                  </h2>
+                  <p className="text-[#75675A] mt-0.5">
+                    {trip.origin} → {trip.destination} · {trip.start_date} to {trip.end_date} ({trip.days} days · {trip.travellers_count} travellers)
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 no-print">
+                  <Button type="button" size="sm" variant="outline" onClick={handleDownloadIcs}>
+                    <DownloadIcon className="h-3.5 w-3.5" /> .ICS
+                  </Button>
+                  <Button type="button" size="sm" variant="primary" onClick={() => window.print()}>
+                    <PrinterIcon className="h-3.5 w-3.5" /> Print / PDF
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setShowPocketPass(false)}>
+                    Close
+                  </Button>
+                </div>
+              </div>
+
+              {(() => {
+                const stay = (trip as unknown as { recommended_accommodation?: Record<string, unknown> })
+                  .recommended_accommodation || {};
+                const tr = trip.recommended_transport || {};
+                const carrier = tr.train_name || tr.airline_name || tr.mode || "Planned Transit";
+                const code = tr.train_number || tr.flight_number || "";
+                const fromPt = tr.origin_station || tr.departure_airport || trip.origin;
+                const toPt = tr.destination_station || tr.arrival_airport || trip.destination;
+                return (
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div className="p-3.5 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] space-y-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8D613A]">
+                        Primary Stay Anchor
+                      </p>
+                      <p className="font-semibold text-sm text-[#30251F]">
+                        {String(stay.name || `${trip.destination} Central Stay`)}
+                      </p>
+                      <p className="text-[#75675A]">
+                        Area: {String(stay.location || trip.destination)}
+                      </p>
+                      <p className="text-[#5D534A]">
+                        Station/Hub: {stay.distance_to_station_km !== undefined ? `${stay.distance_to_station_km} km` : "Local"} · Sightseeing: {stay.distance_to_attractions_km !== undefined ? `${stay.distance_to_attractions_km} km` : "Central"}
+                      </p>
+                      {Boolean(stay.cancellation_policy) && (
+                        <p className="text-[11px] text-[#5B6647]">
+                          {String(stay.cancellation_policy)}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] space-y-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8D613A]">
+                        Primary Corridor &amp; Carrier
+                      </p>
+                      <p className="font-semibold text-sm text-[#30251F]">
+                        {carrier} {code ? `(${code})` : ""}
+                      </p>
+                      <p className="text-[#75675A]">
+                        {fromPt} → {toPt}
+                      </p>
+                      {(tr.departure_time || tr.arrival_time) && (
+                        <p className="text-[#5D534A]">
+                          Schedule: {tr.departure_time || "—"} → {tr.arrival_time || "—"} {tr.duration_label ? `(${tr.duration_label})` : ""}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-[#75675A]">
+                        {tr.availability_status || "Carry digital ID & booking reference."}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="p-3.5 rounded-xl bg-[#F7EFE4] border border-[#E6D3BC] space-y-2">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8F4133]">
+                  Verified Emergency &amp; Rescue Helplines (Cached Offline)
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                  <div className="p-2 rounded-lg bg-[#FFFCF5] border border-[#E6DDCF]">
+                    <p className="font-bold text-sm text-[#8F4133]">112</p>
+                    <p className="text-[11px] text-[#5D534A]">National Emergency</p>
+                  </div>
+                  <div className="p-2 rounded-lg bg-[#FFFCF5] border border-[#E6DDCF]">
+                    <p className="font-bold text-sm text-[#8F4133]">108</p>
+                    <p className="text-[11px] text-[#5D534A]">Ambulance / Medical</p>
+                  </div>
+                  <div className="p-2 rounded-lg bg-[#FFFCF5] border border-[#E6DDCF]">
+                    <p className="font-bold text-sm text-[#30251F]">139</p>
+                    <p className="text-[11px] text-[#5D534A]">RailMadad / PNR Help</p>
+                  </div>
+                  <div className="p-2 rounded-lg bg-[#FFFCF5] border border-[#E6DDCF]">
+                    <p className="font-bold text-sm text-[#30251F]">1363</p>
+                    <p className="text-[11px] text-[#5D534A]">24x7 Tourist Helpline</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#75675A]">
+                  Day-by-Day Pocket Sequence ({trip.itinerary_items.length} stops)
+                </p>
+                <div className="divide-y divide-[#E6DDCF] border border-[#E6DDCF] rounded-xl bg-[#FFFCF5]">
+                  {trip.itinerary_items.map((item) => (
+                    <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-3">
+                      <div>
+                        <span className="font-semibold text-[#A77B55] mr-2">
+                          Day {item.day_number} · {item.start_time}–{item.end_time}
+                        </span>
+                        <span className="font-medium text-[#30251F]">{item.title}</span>
+                        <span className="text-[#75675A] ml-2">({item.location_name})</span>
+                      </div>
+                      <span className="text-[11px] uppercase tracking-wider text-[#5D534A] shrink-0">
+                        {item.status || "planned"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </AppShell>
   );
 }

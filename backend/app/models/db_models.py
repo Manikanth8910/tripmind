@@ -251,6 +251,7 @@ class RecoveryPlan(Base):
     convenience_score = Column(Integer, default=80)
     transfers_count = Column(Integer, default=0)
     preference_match_score = Column(Integer, default=80)
+    score_breakdown = Column(JSON, default=dict)
     itinerary_impact = Column(Text, default="")
     actions = Column(JSON, default=list)
     memory_reasons = Column(JSON, default=list)
@@ -494,4 +495,24 @@ class ResearchedDestination(Base):
     providers_used = Column(JSON, default=list)
     retrieval_timestamp = Column(DateTime(timezone=True), default=utcnow)
     expires_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class SharedMemoryBundle(Base):
+    __tablename__ = "shared_memory_bundles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    share_code = Column(String(32), unique=True, index=True, nullable=False)
+    owner_name = Column(String(120), default="TripMind Traveller")
+    title = Column(String(200), nullable=False)
+    destination = Column(String(150), nullable=False, index=True)
+    permission_scope = Column(JSON, default=lambda: ["attractions", "stays", "food", "tips"])
+    highlights = Column(JSON, default=list)
+    stay_tips = Column(JSON, default=list)
+    restaurant_tips = Column(JSON, default=list)
+    practical_tips = Column(JSON, default=list)
+    estimated_actual_budget = Column(Float, nullable=True)
+    import_count = Column(Integer, default=0)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
 

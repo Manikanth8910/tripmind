@@ -1,3 +1,4 @@
+import difflib
 import logging
 import math
 import re
@@ -31,13 +32,19 @@ _NON_ATTRACTION_TERMS = (
     "taluk",
     "municipality",
     "gram panchayat",
+    "grama panchayat",
     "census",
     "elections",
-    "district",
     "state highway",
     "national highway",
     "tourist passenger",
     "railway line",
+    "railway station",
+    "rail station",
+    "bus stand",
+    "bus station",
+    "bus depot",
+    "junction railway",
     "broad-gauge",
     "(film)",
     "2009 film",
@@ -50,6 +57,26 @@ _NON_ATTRACTION_TERMS = (
     "politician",
     "member of the legislative assembly",
     "legislative assembly",
+    "hospital",
+    "medical mission",
+    "clinic",
+    "dispensary",
+    "health centre",
+    "health center",
+    "engineering college",
+    "medical college",
+    "degree college",
+    "polytechnic",
+    "higher secondary school",
+    "high school",
+    "vidyalaya",
+    "university",
+    "processing centre",
+    "processing center",
+    "summer clothes",
+    "police station",
+    "post office",
+    "petrol pump",
     "kidari ",
     "sogaon",
 )
@@ -59,14 +86,37 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _smart_truncate(text: str, max_len: int = 300) -> str:
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if len(cleaned) <= max_len:
+        return cleaned
+    cut = cleaned[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return f"{cut}..." if cut else f"{cleaned[:max_len]}..."
+
+
 def _clean_wiki_markup(text: str) -> str:
     if not text:
         return ""
-    s = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", text)
+    s = str(text)
+    # Remove File/Image tags including nested links inside captions
+    for _ in range(3):
+        s = re.sub(r"\[\[(?:File|Image):[^\[\]]*(?:\[\[[^\[\]]*\]\][^\[\]]*)*\]\]", " ", s, flags=re.IGNORECASE)
+    # Replace wiki links keeping displayed label
+    s = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", s)
+    # Replace external links [https://... Label] -> Label and strip bare links
+    s = re.sub(r"\[https?://\S+\s+([^\]]+)\]", r"\1", s)
+    s = re.sub(r"\[https?://\S+\]", " ", s)
+    # Convert {{km|25}} etc. and strip remaining single/multi-line templates
     s = re.sub(r"\{\{km\|([^}|]+)(?:\|[^}]*)?\}\}", r"\1 km", s, flags=re.IGNORECASE)
-    s = re.sub(r"\{\{[^}]+\}\}", "", s)
+    for _ in range(4):
+        s = re.sub(r"\{\{[^{}]*\}\}", " ", s)
+    # Strip leftover File thumb prefixes and dangling template key=value pairs
+    s = re.sub(r"\b(?:thumb|frameless)\|(?:(?:\d+px|right|left|center)\|)*[^|.\n]*?(?=\s+[A-Z])", " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"^\s*(?:thumb|right|left|center|frameless|\d+px)\|", " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?:^|\s)\|\s*[a-z_]+\s*=[^|\n]*", " ", s, flags=re.IGNORECASE)
     s = re.sub(r"'''?", "", s)
     s = re.sub(r"<[^>]+>", "", s)
+    s = s.replace("*", " ")
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
@@ -74,6 +124,12 @@ def _clean_wiki_markup(text: str) -> str:
 def _normalize_name(name: str) -> str:
     s = name.lower().strip()
     s = re.sub(r"\([^)]*\)", " ", s)
+    # Fold honorific & phonetic transliteration variants (e.g. Janardanaswamy == Shree Janardhana Swamy)
+    s = re.sub(r"\b(?:shree|shri|sri|sree|lord)\b", " ", s)
+    s = s.replace("swamy", "swami")
+    s = re.sub(r"dh", "d", s)
+    s = re.sub(r"aa", "a", s)
+    s = re.sub(r"ee", "i", s)
     s = re.sub(r"[^a-z0-9\s]", " ", s)
     stop = {
         "the",
@@ -110,12 +166,17 @@ def _name_similarity(a: str, b: str) -> float:
     na, nb = _normalize_name(a), _normalize_name(b)
     if na and na == nb:
         return 0.95
+    compact_a, compact_b = na.replace(" ", ""), nb.replace(" ", "")
+    if compact_a and compact_a == compact_b:
+        return 0.94
+    seq_ratio = difflib.SequenceMatcher(None, compact_a, compact_b).ratio() if compact_a and compact_b else 0.0
     ta, tb = set(na.split()), set(nb.split())
     if not ta or not tb:
-        return 0.0
+        return seq_ratio
     inter = len(ta & tb)
     union = len(ta | tb)
-    return inter / max(1, union)
+    jacc = inter / max(1, union)
+    return max(jacc, seq_ratio if seq_ratio >= 0.84 else 0.0)
 
 
 def _has_word(text: str, words: tuple[str, ...]) -> bool:
@@ -139,9 +200,11 @@ def _infer_category(text: str, section: str = "", title_only: str = "") -> str:
     # Strong physical landmark categories determined first by the place's own name, then text
     if _has_word(name_l, ("waterfall", "waterfalls", "falls", "cascade")):
         return "waterfall"
-    if _has_word(name_l, ("museum", "temple", "fort", "palace", "heritage", "monument", "memorial")):
+    if _has_word(name_l, ("beach", "beaches", "cliff", "cliffs", "bay", "island", "backwater", "backwaters", "coast", "coastal", "sea")):
+        return "nature"
+    if _has_word(name_l, ("museum", "temple", "fort", "palace", "heritage", "monument", "memorial", "tunnel", "lighthouse", "church", "ashram")):
         return "historical"
-    if _has_word(name_l, ("cave", "caves", "trek", "camp", "camping", "peak", "adventure", "konda")):
+    if _has_word(name_l, ("cave", "caves", "trek", "camp", "camping", "peak", "adventure", "konda", "surf", "kayak")):
         return "adventure"
     if _has_word(name_l, ("viewpoint", "view point", "bridge", "overlook", "sunrise", "sunset")):
         return "viewpoint"
@@ -155,13 +218,15 @@ def _infer_category(text: str, section: str = "", title_only: str = "") -> str:
     # Fallback to full description text (still with word boundaries so "Odisha" never matches "dish"!)
     if _has_word(t, ("waterfall", "waterfalls", "falls", "cascade")):
         return "waterfall"
+    if _has_word(t, ("beach", "cliff", "backwater", "coastline", "coastal", "shoreline")):
+        return "nature"
     if _has_word(t, ("coffee plantation", "coffee museum", "tea estate", "tribal culture", "plantation", "handicraft")):
         return "local_experience"
-    if _has_word(t, ("cave", "caves", "trek", "trekking", "camping", "camp", "adventure", "kayak", "zipline")):
+    if _has_word(t, ("cave", "caves", "trek", "trekking", "camping", "camp", "adventure", "kayak", "zipline", "surfing")):
         return "adventure"
     if _has_word(t, ("viewpoint", "view point", "sunrise", "sunset", "overlook", "sea of clouds", "wooden bridge")):
         return "viewpoint"
-    if _has_word(t, ("museum", "temple", "fort", "palace", "heritage", "monument", "ancient", "historic")):
+    if _has_word(t, ("museum", "temple", "fort", "palace", "heritage", "monument", "ancient", "historic", "lighthouse")):
         return "historical"
     if _has_word(t, ("market", "markets", "bazaar", "shandy", "shandies", "shopping")):
         return "shopping"
@@ -307,11 +372,9 @@ class AttractionDiscoveryService:
         if wikivoyage_wikitext:
             # Extract intro overview, best months, transport notes, and Go next circuits
             intro = wikivoyage_wikitext.split("==", 1)[0]
-            understand_m = re.search(r"==\s*Understand\s*==(.+?)(?=\n==[^=])", wikivoyage_wikitext, re.DOTALL)
-            if understand_m:
-                region_desc = _clean_wiki_markup(understand_m.group(1))[:520]
-            else:
-                region_desc = _clean_wiki_markup(intro)[:420]
+            understand_m = re.search(r"==\s*Understand\s*==(.+?)(?=\n==[^=]|$)", wikivoyage_wikitext, re.DOTALL)
+            raw_overview = _clean_wiki_markup(understand_m.group(1) if understand_m else intro)
+            region_desc = _smart_truncate(raw_overview, 420)
 
             season_m = re.search(
                 r"((?:January|February|March|April|May|June|July|August|September|October|November|December)\s+(?:to|–|-|through)\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)[^.\n]*)",
@@ -319,27 +382,27 @@ class AttractionDiscoveryService:
                 re.IGNORECASE,
             )
             if season_m:
-                best_time = _clean_wiki_markup(season_m.group(1))
+                best_time = _smart_truncate(_clean_wiki_markup(season_m.group(1)), 120)
 
             # Geo template fallback
             geo_m = re.search(r"\{\{geo\|([\d.-]+)\|([\d.-]+)\}\}", wikivoyage_wikitext)
             if geo_m and (lat is None or lon is None):
                 lat, lon = float(geo_m.group(1)), float(geo_m.group(2))
 
-            # Station metadata in Get in
+            # Station metadata in Get in (respect explicit name= field inside {{station|...}})
             stn_m = re.search(r"\{\{station\|([^|}\n]+)", wikivoyage_wikitext)
             if stn_m:
-                stn_name = stn_m.group(1).strip()
-                if stn_name:
+                stn_name = _clean_wiki_markup(stn_m.group(1)).strip()
+                if stn_name and "=" not in stn_name and "alt" not in stn_name.lower():
                     nearest_station = f"{stn_name} Railway Station" if "station" not in stn_name.lower() else stn_name
-                    station_code = stn_name[:3].upper()
+                    station_code = re.sub(r"[^A-Za-z]", "", stn_name).upper()[:3] or station_code
 
             for sec_name in ("Get in", "By train", "By bus", "By car", "Get around"):
                 sec_m = re.search(rf"===?\s*{re.escape(sec_name)}\s*===?(.*?)(?=\n==)", wikivoyage_wikitext, re.DOTALL)
                 if sec_m:
                     cleaned_note = _clean_wiki_markup(sec_m.group(1))
-                    if len(cleaned_note) > 25:
-                        local_transport_notes.append(f"{sec_name}: {cleaned_note[:220]}")
+                    if len(cleaned_note) > 25 and not cleaned_note.lower().startswith("|"):
+                        local_transport_notes.append(f"{sec_name}: {_smart_truncate(cleaned_note, 185)}")
 
             gonext_m = re.search(r"==\s*Go next\s*==(.+?)(?=\n\{\{|$)", wikivoyage_wikitext, re.DOTALL)
             if gonext_m:
@@ -347,11 +410,18 @@ class AttractionDiscoveryService:
                     lm = re.search(r"(?:\[\[([^|\]]+)(?:\|[^\]]+)?\]\]|'''([^']+)''')", line)
                     if lm:
                         place = _clean_wiki_markup(lm.group(1) or lm.group(2))
-                        if place and place.lower() not in {dest_clean.lower()}:
+                        # Only keep concrete nearby place names (1-3 capitalized words, not prose noun phrases)
+                        if (
+                            place
+                            and place.lower() not in {dest_clean.lower()}
+                            and len(place.split()) <= 3
+                            and not any(w in place.lower() for w in ("plantation", "and ", "coffee", "pepper", "tea "))
+                        ):
                             nearby_circuits.append(place)
 
-        # 4. Wikipedia summary & coordinates fallback/enrichment
+        # 4. Wikipedia summary, image, & coordinates fallback/enrichment
         wiki_search_q = wikivoyage_title or dest_clean
+        image_url: Optional[str] = None
         try:
             with httpx.Client(timeout=6.0, headers=HTTP_HEADERS) as client:
                 wr = client.get(
@@ -359,8 +429,9 @@ class AttractionDiscoveryService:
                     params={
                         "action": "query",
                         "titles": wiki_search_q,
-                        "prop": "coordinates|extracts|info",
+                        "prop": "coordinates|extracts|info|pageimages",
                         "inprop": "url",
+                        "pithumbsize": 1200,
                         "exintro": 1,
                         "explaintext": 1,
                         "redirects": 1,
@@ -372,8 +443,10 @@ class AttractionDiscoveryService:
                     for p in pages.values():
                         if p.get("pageid"):
                             wiki_url = p.get("fullurl")
+                            if p.get("thumbnail", {}).get("source"):
+                                image_url = str(p["thumbnail"]["source"])
                             if not region_desc and p.get("extract"):
-                                region_desc = p["extract"][:480]
+                                region_desc = _smart_truncate(p["extract"], 420)
                             if (lat is None or lon is None) and p.get("coordinates"):
                                 lat = float(p["coordinates"][0]["lat"])
                                 lon = float(p["coordinates"][0]["lon"])
@@ -420,12 +493,13 @@ class AttractionDiscoveryService:
             "longitude": lon,
             "boundingbox": bbox,
             "overview": region_desc or f"Regional travel research for {dest_clean.title()} and surrounding tourist circuit.",
+            "image_url": image_url,
             "best_time_to_visit": best_time,
             "nearest_railway_station": nearest_station,
             "station_code": station_code,
             "nearby_circuits": list(dict.fromkeys(nearby_circuits))[:8],
             "local_transportation": local_transport_notes[:4]
-            or ["Local taxis, shared jeeps for valley viewpoints, and regional rail/bus links"],
+            or ["Local cabs, auto-rickshaws, and regional rail/bus links"],
             "wikivoyage_title": wikivoyage_title,
             "wikivoyage_wikitext": wikivoyage_wikitext,
             "wikivoyage_url": wikivoyage_url,
@@ -526,16 +600,32 @@ class AttractionDiscoveryService:
         items: list[dict[str, Any]] = []
         current_sec = "See"
 
-        # Walk section by section for accurate classification
+        # Walk section by section for accurate classification; strictly exclude health/cope/admin/packing sections
         sections = re.split(r"\n==\s*([^=\n]+?)\s*==\s*\n", "\n" + wikitext)
+        skip_sections = {
+            "get in",
+            "get around",
+            "sleep",
+            "stay safe",
+            "stay healthy",
+            "understand",
+            "respect",
+            "cope",
+            "connect",
+            "work",
+            "study",
+            "learn",
+            "go next",
+            "buy",
+        }
         for i in range(1, len(sections), 2):
             sec_title = sections[i].strip()
             sec_body = sections[i + 1] if i + 1 < len(sections) else ""
-            if sec_title.lower() in {"get in", "get around", "sleep", "stay safe", "understand"}:
+            if sec_title.lower() in skip_sections:
                 continue
             current_sec = sec_title
 
-            # 1. Extract structured {{see|...}}, {{do|...}}, {{eat|...}}, {{buy|...}} listings
+            # 1. Extract structured {{see|...}}, {{do|...}}, {{eat|...}}, {{drink|...}}, {{buy|...}} listings
             for tpl_m in re.finditer(r"\{\{(see|do|eat|drink|buy)\s*\|(.*?)\}\}", sec_body, re.DOTALL | re.IGNORECASE):
                 tpl_type = tpl_m.group(1).lower()
                 body = tpl_m.group(2)
@@ -547,7 +637,9 @@ class AttractionDiscoveryService:
                 name = _clean_wiki_markup(fields.get("name", ""))
                 if not name or len(name) < 3:
                     continue
-                content = _clean_wiki_markup(fields.get("content", ""))
+                if any(bad in name.lower() for bad in _NON_ATTRACTION_TERMS):
+                    continue
+                content = _smart_truncate(_clean_wiki_markup(fields.get("content", "")), 280)
                 lat = float(fields["lat"]) if fields.get("lat") and re.match(r"^-?\d+(\.\d+)?$", fields["lat"]) else None
                 lon = float(fields["long"]) if fields.get("long") and re.match(r"^-?\d+(\.\d+)?$", fields["long"]) else None
                 cat = _infer_category(f"{name} {content}", tpl_type or current_sec, title_only=name)
@@ -574,24 +666,24 @@ class AttractionDiscoveryService:
                     }
                 )
 
-            # 2. Extract bullet-pointed bolded prose listings (e.g., * '''Galikonda View Point''' is...)
+            # 2. Extract bullet-pointed bolded prose listings ONLY from See/Do/Eat/Drink
             body_no_tpl = re.sub(r"\{\{(?:see|do|eat|drink|buy|go).*?\}\}", "", sec_body, flags=re.DOTALL | re.IGNORECASE)
             for line in body_no_tpl.splitlines():
                 line_s = line.strip()
                 if not line_s.startswith("*"):
                     continue
-                # Extract '''Place Name''' or [[Place Name]]
                 bold_m = re.search(r"'''([^']{3,90})'''", line_s)
                 link_m = re.search(r"\[\[([^|\]]{3,80})(?:\|([^\]]+))?\]\]", line_s)
                 cand_name = ""
                 if bold_m:
                     cand_name = _clean_wiki_markup(bold_m.group(1))
-                elif link_m:
+                elif link_m and current_sec.lower() in {"see", "do", "sights"}:
                     cand_name = _clean_wiki_markup(link_m.group(2) or link_m.group(1))
                 if not cand_name or len(cand_name) < 3:
                     continue
-                # Skip generic category bullets like "early morning sunrise views with fog-covered hills" or "Visakhapatnam"
                 low = cand_name.lower()
+                if any(bad in low for bad in _NON_ATTRACTION_TERMS):
+                    continue
                 if any(
                     generic in low
                     for generic in (
@@ -604,12 +696,16 @@ class AttractionDiscoveryService:
                         "viewpoints in ",
                         "coffee and pepper plantations",
                         "visakhapatnam",
+                        "clothes",
+                        "packing",
+                        "mosquito",
+                        "sunscreen",
                     )
                 ):
                     continue
                 if low == region_profile["canonical_name"].lower():
                     continue
-                clean_line = _clean_wiki_markup(line_s.lstrip("*").strip())
+                clean_line = _smart_truncate(_clean_wiki_markup(line_s.lstrip("*").strip()), 280)
                 clean_title = cand_name.split("(")[0].strip()
                 if clean_title.islower():
                     clean_title = clean_title.title()
@@ -619,7 +715,7 @@ class AttractionDiscoveryService:
                     {
                         "name": clean_title,
                         "category": cat,
-                        "description": clean_line[:320],
+                        "description": clean_line,
                         "lat": None,
                         "lon": None,
                         "wikidata_id": None,
@@ -716,13 +812,63 @@ class AttractionDiscoveryService:
                         cat = _infer_category(f"{label} {desc}")
                         if label.lower() in {"eastern ghats", "western ghats", "araku", "araku valley", "araku railway station"}:
                             continue
-                        if cat == "attraction" and not any(
+                        # Strict filter: skip settlements, administrative subdivisions, transit stations, hospitals, schools unless clear tourist POI
+                        has_tourist_signal = any(
                             k in low
-                            for k in ("park", "temple", "fort", "cave", "fall", "lake", "hill", "peak", "museum", "garden", "tourist", "dam", "reservoir")
-                        ):
-                            # Skip plain administrative hamlets like "Korra" or "Sogaon"
-                            if any(adm in desc.lower() for adm in ("village in", "hamlet in", "river in", "town in")):
-                                continue
+                            for k in (
+                                "beach",
+                                "cliff",
+                                "park",
+                                "temple",
+                                "fort",
+                                "cave",
+                                "fall",
+                                "lake",
+                                "hill",
+                                "peak",
+                                "museum",
+                                "garden",
+                                "tourist",
+                                "dam",
+                                "reservoir",
+                                "lighthouse",
+                                "sanctuary",
+                                "backwater",
+                                "island",
+                                "ashram",
+                                "monument",
+                                "palace",
+                                "church",
+                                "tunnel",
+                                "viewpoint",
+                            )
+                        )
+                        desc_low = desc.lower()
+                        is_non_tourist_desc = any(
+                            adm in desc_low
+                            for adm in (
+                                "village in",
+                                "hamlet in",
+                                "river in",
+                                "town in",
+                                "city in",
+                                "suburb",
+                                "neighbourhood",
+                                "neighborhood",
+                                "human settlement",
+                                "census town",
+                                "gram panchayat",
+                                "railway station",
+                                "hospital",
+                                "college",
+                                "educational institution",
+                                "school",
+                            )
+                        )
+                        if not has_tourist_signal and (cat == "attraction" or is_non_tourist_desc or not desc):
+                            continue
+                        if is_non_tourist_desc and not any(k in label.lower() for k in ("beach", "temple", "fort", "cave", "falls", "park", "museum", "tunnel", "lake", "palace", "cliff")):
+                            continue
                         dur, cost = _estimate_duration_and_cost(cat, f"{label} {desc}")
                         results.append(
                             {
@@ -781,7 +927,7 @@ class AttractionDiscoveryService:
                     params={
                         "action": "query",
                         "list": "search",
-                        "srsearch": f"\"{query_name}\" OR \"Borra Caves\" \"{query_name}\"",
+                        "srsearch": f'"{query_name}" tourism OR attractions OR beach OR waterfalls OR caves OR temple OR fort',
                         "srlimit": 8,
                         "format": "json",
                     },
@@ -825,7 +971,47 @@ class AttractionDiscoveryService:
                                 or "member of the" in ext_head
                             ):
                                 continue
-                            if title.lower() in {dest_name.lower(), query_name.lower(), "araku", "araku valley", "tourism in india by state", "tourism in andhra pradesh"}:
+                            if title.lower() in {dest_name.lower(), query_name.lower(), f"{query_name.lower()} valley", "tourism in india by state"} or title.lower().startswith("tourism in "):
+                                continue
+                            has_tourist_signal = any(
+                                k in f"{title} {ext_head}".lower()
+                                for k in (
+                                    "beach",
+                                    "cliff",
+                                    "temple",
+                                    "fort",
+                                    "cave",
+                                    "waterfall",
+                                    "lake",
+                                    "peak",
+                                    "museum",
+                                    "garden",
+                                    "park",
+                                    "sanctuary",
+                                    "tunnel",
+                                    "lighthouse",
+                                    "viewpoint",
+                                    "island",
+                                    "backwater",
+                                    "monument",
+                                    "palace",
+                                )
+                            )
+                            is_adm_or_infra = any(
+                                k in ext_head
+                                for k in (
+                                    "is a village",
+                                    "is a town",
+                                    "is a suburb",
+                                    "is a census",
+                                    "railway station in",
+                                    "hospital in",
+                                    "college in",
+                                    "educational institution",
+                                    "gram panchayat",
+                                )
+                            )
+                            if is_adm_or_infra and not has_tourist_signal:
                                 continue
                             coords = p.get("coordinates") or []
                             plat = float(coords[0]["lat"]) if coords else None
@@ -836,7 +1022,7 @@ class AttractionDiscoveryService:
                                 {
                                     "name": title,
                                     "category": cat,
-                                    "description": ext[:300] or f"Encyclopedia-documented place in the {dest_name} region.",
+                                    "description": _smart_truncate(ext, 260) or f"Encyclopedia-documented place in the {dest_name} region.",
                                     "lat": plat,
                                     "lon": plon,
                                     "duration_mins": dur,
@@ -1042,13 +1228,17 @@ class AttractionDiscoveryService:
                     "note": f"Instagram Graph API call failed ({str(exc)[:80]}); no engagement metrics invented.",
                 }
 
-        # Extract photography / viral sunrise cues ONLY if documented in public Wikivoyage text (no fake Reels counts!)
+        # Extract photography / viral sunrise cues ONLY from sightseeing prose (exclude Eat/Sleep restaurant mentions)
         social_cues = []
         if wikivoyage_wikitext:
-            for m in re.finditer(r"([^\n.]*(?:photography|sunrise|sunset|sea of clouds|clouds|viral|instagram|popular stop)[^\n.]*\.)", wikivoyage_wikitext, re.IGNORECASE):
+            see_do_text = "\n".join(
+                m.group(0)
+                for m in re.finditer(r"==\s*(?:See|Do|Sights)\s*==.*?(?=\n==[^=]|$)", wikivoyage_wikitext, re.DOTALL | re.IGNORECASE)
+            )
+            for m in re.finditer(r"([^\n.]*(?:photography|sunrise|sunset|sea of clouds|clouds|viewpoint|panorama|cliff)[^\n.]*\.)", see_do_text, re.IGNORECASE):
                 cue = _clean_wiki_markup(m.group(1))
-                if len(cue) > 20:
-                    social_cues.append(cue)
+                if len(cue) > 20 and not any(w in cue.lower() for w in ("tandoor", "pancakes", "cocktails", "biriyani", "breakfast")):
+                    social_cues.append(_smart_truncate(cue, 160))
 
         return [], {
             "status": "not_configured",
@@ -1400,6 +1590,10 @@ class AttractionDiscoveryService:
                     target["source_evidence"].append(src_entry)
                 if len(str(raw.get("description", ""))) > len(str(target.get("description", ""))):
                     target["description"] = raw["description"]
+                if not target.get("section") and raw.get("section"):
+                    target["section"] = raw["section"]
+                elif str(raw.get("section") or "").lower() in {"see", "do"} and str(target.get("section") or "").lower() not in {"see", "do"}:
+                    target["section"] = raw["section"]
                 if (target.get("lat") is None or target.get("lon") is None) and has_coords:
                     target["lat"] = float(lat)
                     target["lon"] = float(lon)

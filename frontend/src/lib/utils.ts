@@ -73,7 +73,10 @@ export function parseClockTime(raw?: string | null): ParsedClockTime {
     dayOffset === 1 ? "Next day" : dayOffset > 1 ? `+${dayOffset} days` : null;
 
   if (/\b(am|pm)\b/i.test(cleaned)) {
-    const normalized = cleaned.replace(/\s+/g, " ").toUpperCase();
+    const normalized = cleaned
+      .replace(/\s+/g, " ")
+      .replace(/\b(am|pm)(?:\s+\1)+\b/gi, "$1")
+      .toUpperCase();
     return {
       time: normalized,
       dayOffset,
@@ -223,14 +226,16 @@ function replaceInline24hTimes(text: string): string {
       return parsed.dayNote ? `${parsed.time} · ${parsed.dayNote}` : parsed.time;
     }
   );
-  // Replace remaining standalone HH:MM tokens
+  // Replace remaining standalone HH:MM tokens (only when NOT already followed by AM/PM)
   out = out.replace(
-    /(^|[\s(@])(\d{1,2}:\d{2})(?=$|[\s).,;–-])/g,
+    /(^|[\s(@])(\d{1,2}:\d{2})(?!\s*(?:am|pm)\b)(?=$|[\s).,;–-])/gi,
     (m, prefix: string, hhmm: string) => {
       const parsed = parseClockTime(hhmm);
       return parsed.isValid ? `${prefix}${parsed.time}` : m;
     }
   );
+  // Guard against any pre-existing doubled AM/PM tokens
+  out = out.replace(/\b(AM|PM)(?:\s+\1)+\b/gi, (_m, p) => p.toUpperCase());
   return out;
 }
 
