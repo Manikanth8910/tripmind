@@ -368,7 +368,7 @@ function PlannerContent() {
 
   const [step, setStep] = useState(1);
   const [origin, setOrigin] = useState("Hyderabad");
-  const [destination, setDestination] = useState("Mysore");
+  const [destination, setDestination] = useState("");
   const [tripMode, setTripMode] = useState<"single" | "multi">("single");
   const [multiStops, setMultiStops] = useState<PlannerStopDraft[]>([
     { id: "init-gokarna", destination: "Gokarna", days: 2 },
@@ -691,6 +691,7 @@ function PlannerContent() {
   const handleDiscoverAccommodations = async () => {
     try {
       const checkIn = startDate;
+      if (activePrimaryDestination.trim().length < 2) return;
       if (validateIsoDate(checkIn)) return;
       let checkOut = returnDate;
       if (!checkOut || checkOut <= checkIn || validateIsoDate(checkOut)) {
@@ -1384,6 +1385,7 @@ function PlannerContent() {
                             setDestination(e.target.value);
                             setIncludedSpots([]);
                           }}
+                          placeholder="e.g. Ooty, Araku, Jaipur, Munnar"
                           required
                         />
                       </div>
@@ -1864,7 +1866,9 @@ function PlannerContent() {
                         : "Route & Dates"}
                     </span>
                     <p className="font-medium text-[#30251F] text-sm mt-0.5">
-                      {origin} → {activeRouteLabel}
+                      {activeRouteLabel
+                        ? `${origin} → ${activeRouteLabel}`
+                        : `${origin} → Select Destination`}
                       {tripMode === "multi" && returnToOrigin ? ` → ${origin}` : ""} ·{" "}
                       {hasValidDates ? startDate : "Dates not selected"}
                     </p>
@@ -2113,7 +2117,7 @@ function PlannerContent() {
             <div className="h-44 relative">
               <EditorialImage
                 src={getDestinationImage(activePrimaryDestination)}
-                alt={activeRouteLabel}
+                alt={activeRouteLabel || "Select destination"}
                 className="h-full w-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#30251F] via-[#30251F]/25 to-transparent" />
@@ -2124,7 +2128,9 @@ function PlannerContent() {
                     : "Journey Brief"}
                 </p>
                 <h3 className="type-destination-title text-[#FFFCF5] truncate">
-                  {origin} → {activeRouteLabel}
+                  {activeRouteLabel
+                    ? `${origin} → ${activeRouteLabel}`
+                    : `${origin} → Select Destination`}
                 </h3>
               </div>
             </div>

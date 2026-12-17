@@ -121,7 +121,10 @@ export function NearbySpotsCostExplorer({
   const interestsKey = interests.join("|");
 
   useEffect(() => {
-    if (cleanOrigin.length < 2 || cleanDest.length < 2) return;
+    if (cleanOrigin.length < 2 || cleanDest.length < 2) {
+      setData(null);
+      return;
+    }
     const handle = setTimeout(async () => {
       setLoading(true);
       try {
