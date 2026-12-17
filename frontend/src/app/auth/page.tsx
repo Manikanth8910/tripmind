@@ -86,6 +86,9 @@ export default function AuthPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    if (typeof window !== "undefined" && window.google?.accounts?.id) {
+      setGsiReady(true);
+    }
     apiRequest<GoogleStatusResponse>("/api/auth/google/status", { auth: false })
       .then(setGoogleStatus)
       .catch(() => {});
@@ -136,7 +139,10 @@ export default function AuthPage() {
     });
 
     gsiContainerRef.current.innerHTML = "";
-    const width = Math.min(360, gsiContainerRef.current.offsetWidth || 340);
+    const width = Math.max(
+      240,
+      Math.min(400, gsiContainerRef.current.offsetWidth || 360)
+    );
     gsi.renderButton(gsiContainerRef.current, {
       theme: "outline",
       size: "large",
@@ -279,6 +285,9 @@ export default function AuthPage() {
           src="https://accounts.google.com/gsi/client"
           strategy="afterInteractive"
           onLoad={() => setGsiReady(true)}
+          onReady={() => {
+            if (window.google?.accounts?.id) setGsiReady(true);
+          }}
         />
       )}
 
