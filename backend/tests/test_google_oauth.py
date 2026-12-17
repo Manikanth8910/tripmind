@@ -325,6 +325,40 @@ def test_5_legacy_users_table_migration_adds_oauth_columns(tmp_path, monkeypatch
                 "INSERT INTO users (email, name, hashed_password, home_city) VALUES ('legacy@tripmind.ai', 'Legacy User', 'hash', 'Chennai')"
             )
         )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE trips (
+                    id INTEGER PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    title VARCHAR(255) NOT NULL,
+                    origin VARCHAR(150) NOT NULL,
+                    destination VARCHAR(150) NOT NULL,
+                    start_date VARCHAR(30) NOT NULL,
+                    end_date VARCHAR(30) NOT NULL,
+                    is_multi_destination BOOLEAN,
+                    return_to_origin BOOLEAN
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO trips (user_id, title, origin, destination, start_date, end_date) VALUES (1, 'T', 'Hyderabad', 'Ooty', '2027-01-10', '2027-01-14')"
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE travel_profiles (
+                    id INTEGER PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    personalization_enabled BOOLEAN
+                )
+                """
+            )
+        )
+        conn.execute(text("INSERT INTO travel_profiles (user_id) VALUES (1)"))
 
     import app.core.database as db_mod
 
@@ -341,6 +375,11 @@ def test_5_legacy_users_table_migration_adds_oauth_columns(tmp_path, monkeypatch
         assert user_row[0] == "local"
         assert user_row[1] is None
         assert user_row[2] is None
+        trip_row = conn.execute(text("SELECT is_multi_destination, return_to_origin FROM trips WHERE id=1")).fetchone()
+        assert bool(trip_row[0]) is False
+        assert bool(trip_row[1]) is True
+        prof_row = conn.execute(text("SELECT personalization_enabled FROM travel_profiles WHERE user_id=1")).fetchone()
+        assert bool(prof_row[0]) is True
 
     legacy_engine.dispose()
 

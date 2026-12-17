@@ -39,8 +39,18 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
+def _exec_isolated_sql(sql_text: str, label: str) -> bool:
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(sql_text))
+        return True
+    except Exception as exc:
+        logger.warning("Migration step '%s' skipped: %s", label, exc)
+        return False
+
+
 def run_schema_migrations() -> None:
-    """Idempotently add Phase 1 columns to existing SQLite/PostgreSQL tables without losing data."""
+    """Idempotently add columns to existing SQLite/PostgreSQL tables without losing data."""
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
 
@@ -54,14 +64,14 @@ def run_schema_migrations() -> None:
         ("travel_profiles", "preferred_airline", "VARCHAR(120) DEFAULT ''"),
         ("travel_profiles", "preferred_airlines", "JSON"),
         ("travel_profiles", "max_journey_duration_hours", "INTEGER"),
-        ("travel_profiles", "direct_journey_only", "BOOLEAN DEFAULT 0"),
+        ("travel_profiles", "direct_journey_only", "BOOLEAN DEFAULT FALSE"),
         ("travel_profiles", "travel_party_type", "VARCHAR(40) DEFAULT 'friends'"),
         ("travel_profiles", "default_budget_inr", "FLOAT DEFAULT 15000.0"),
         ("travel_profiles", "max_trip_budget_inr", "FLOAT"),
         ("travel_profiles", "preferred_accommodation_budget_inr", "FLOAT"),
         ("travel_profiles", "preferred_trip_duration_days", "INTEGER DEFAULT 4"),
         ("travel_profiles", "preferred_seasons", "JSON"),
-        ("travel_profiles", "personalization_enabled", "BOOLEAN DEFAULT 1"),
+        ("travel_profiles", "personalization_enabled", "BOOLEAN DEFAULT TRUE"),
         ("travel_profiles", "dismissed_inferred_traits", "JSON"),
         ("travel_profiles", "corrected_inferred_traits", "JSON"),
         ("trips", "search_id", "INTEGER"),
@@ -70,8 +80,8 @@ def run_schema_migrations() -> None:
         ("trips", "recommendations_snapshot", "JSON"),
         ("trips", "destination_research", "JSON"),
         ("trips", "coverage_report", "JSON"),
-        ("trips", "is_multi_destination", "BOOLEAN DEFAULT 0"),
-        ("trips", "return_to_origin", "BOOLEAN DEFAULT 1"),
+        ("trips", "is_multi_destination", "BOOLEAN DEFAULT FALSE"),
+        ("trips", "return_to_origin", "BOOLEAN DEFAULT TRUE"),
         ("trips", "stops_plan", "JSON"),
         ("trips", "route_segments", "JSON"),
         ("trips", "route_summary", "JSON"),
@@ -87,14 +97,14 @@ def run_schema_migrations() -> None:
         ("memory_records", "source_experience", "VARCHAR(200) DEFAULT ''"),
         ("memory_records", "confidence_score", "FLOAT DEFAULT 0.85"),
         ("memory_records", "hindsight_document_id", "VARCHAR(120)"),
-        ("memory_records", "is_dismissed", "BOOLEAN DEFAULT 0"),
+        ("memory_records", "is_dismissed", "BOOLEAN DEFAULT FALSE"),
         ("memory_records", "corrected_value", "TEXT"),
         ("itinerary_items", "destination_name", "VARCHAR(150) DEFAULT ''"),
         ("itinerary_items", "duration_mins", "INTEGER DEFAULT 90"),
         ("itinerary_items", "transport_suggestion", "VARCHAR(160) DEFAULT 'Local taxi / auto'"),
         ("itinerary_items", "info_url", "VARCHAR(500)"),
         ("itinerary_items", "source_meta", "JSON"),
-        ("expenses", "is_shared", "BOOLEAN DEFAULT 1"),
+        ("expenses", "is_shared", "BOOLEAN DEFAULT TRUE"),
         ("expenses", "split_count", "INTEGER DEFAULT 1"),
         ("group_trips", "invite_code", "VARCHAR(24)"),
         ("group_trips", "selected_transport_option", "JSON"),
@@ -105,28 +115,30 @@ def run_schema_migrations() -> None:
         ("recovery_plans", "score_breakdown", "JSON"),
     ]
 
-    with engine.begin() as conn:
-        for table_name, col_name, col_def in alter_statements:
-            if table_name not in existing_tables:
-                continue
-            cols = {c["name"] for c in inspector.get_columns(table_name)}
-            if col_name not in cols:
-                try:
-                    conn.execute(
-                        text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
-                    )
-                    logger.info("Migrated %s.%s", table_name, col_name)
-                except Exception as exc:
-                    logger.warning("Could not add %s.%s: %s", table_name, col_name, exc)
+    cols_by_table = {
+        tbl: {c["name"] for c in inspector.get_columns(tbl)}
+        for tbl in existing_tables
+    }
+    for table_name, col_name, col_def in alter_statements:
+        if table_name not in existing_tables:
+            continue
+        if col_name not in cols_by_table.get(table_name, set()):
+            if _exec_isolated_sql(
+                f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}",
+                f"add {table_name}.{col_name}",
+            ):
+                cols_by_table[table_name].add(col_name)
+                logger.info("Migrated %s.%s", table_name, col_name)
 
-        # Ensure travel_feedback.trip_id is nullable so standalone journey feedback works cleanly
-        if "travel_feedback" in existing_tables:
-            tf_cols = {c["name"]: c for c in inspector.get_columns("travel_feedback")}
-            trip_col = tf_cols.get("trip_id")
-            if trip_col and not trip_col.get("nullable", True):
-                dialect = engine.dialect.name
-                try:
-                    if dialect == "sqlite":
+    # Ensure travel_feedback.trip_id is nullable so standalone journey feedback works cleanly
+    if "travel_feedback" in existing_tables:
+        tf_cols = {c["name"]: c for c in inspector.get_columns("travel_feedback")}
+        trip_col = tf_cols.get("trip_id")
+        if trip_col and not trip_col.get("nullable", True):
+            dialect = engine.dialect.name
+            try:
+                if dialect == "sqlite":
+                    with engine.begin() as conn:
                         conn.execute(text("""
                             CREATE TABLE travel_feedback_migrated (
                                 id INTEGER PRIMARY KEY,
@@ -143,7 +155,7 @@ def run_schema_migrations() -> None:
                                 matched_preferences BOOLEAN,
                                 would_choose_again BOOLEAN,
                                 notes TEXT DEFAULT '',
-                                retained_to_hindsight BOOLEAN DEFAULT 0,
+                                retained_to_hindsight BOOLEAN DEFAULT FALSE,
                                 created_at DATETIME
                             )
                         """))
@@ -165,58 +177,53 @@ def run_schema_migrations() -> None:
                         """))
                         conn.execute(text("DROP TABLE travel_feedback"))
                         conn.execute(text("ALTER TABLE travel_feedback_migrated RENAME TO travel_feedback"))
-                        logger.info("Migrated travel_feedback.trip_id to nullable")
-                    else:
-                        conn.execute(text("ALTER TABLE travel_feedback ALTER COLUMN trip_id DROP NOT NULL"))
-                except Exception as exc:
-                    logger.warning("Could not make travel_feedback.trip_id nullable: %s", exc)
-
-        # Backfill NULL defaults on users, travel_profiles & trips columns
-        if "users" in existing_tables:
-            try:
-                conn.execute(
-                    text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)")
-                )
+                    logger.info("Migrated travel_feedback.trip_id to nullable")
+                else:
+                    _exec_isolated_sql(
+                        "ALTER TABLE travel_feedback ALTER COLUMN trip_id DROP NOT NULL",
+                        "travel_feedback.trip_id nullable",
+                    )
             except Exception as exc:
-                logger.warning("Could not ensure ix_users_google_sub index: %s", exc)
-            try:
-                conn.execute(
-                    text("UPDATE users SET auth_provider = 'local' WHERE auth_provider IS NULL")
-                )
-            except Exception:
-                pass
+                logger.warning("Could not make travel_feedback.trip_id nullable: %s", exc)
 
-        if "trips" in existing_tables:
-            for col_name, sql_default in (
-                ("is_multi_destination", "0"),
-                ("return_to_origin", "1"),
-                ("stops_plan", "'[]'"),
-                ("route_segments", "'[]'"),
-                ("route_summary", "'{}'"),
-            ):
-                try:
-                    conn.execute(
-                        text(f"UPDATE trips SET {col_name} = {sql_default} WHERE {col_name} IS NULL")
-                    )
-                except Exception:
-                    pass
+    # Backfill NULL defaults on users, travel_profiles & trips columns (each isolated)
+    if "users" in existing_tables:
+        _exec_isolated_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)",
+            "index ix_users_google_sub",
+        )
+        _exec_isolated_sql(
+            "UPDATE users SET auth_provider = 'local' WHERE auth_provider IS NULL",
+            "backfill users.auth_provider",
+        )
 
-        if "travel_profiles" in existing_tables:
-            for col_name, sql_default in (
-                ("preferred_flight_cabin", "'economy'"),
-                ("preferred_airlines", "'[]'"),
-                ("preferred_seasons", "'[]'"),
-                ("dismissed_inferred_traits", "'[]'"),
-                ("corrected_inferred_traits", "'{}'"),
-                ("preferred_trip_duration_days", "4"),
-                ("personalization_enabled", "1"),
-            ):
-                try:
-                    conn.execute(
-                        text(f"UPDATE travel_profiles SET {col_name} = {sql_default} WHERE {col_name} IS NULL")
-                    )
-                except Exception:
-                    pass
+    if "trips" in existing_tables:
+        for col_name, sql_default in (
+            ("is_multi_destination", "FALSE"),
+            ("return_to_origin", "TRUE"),
+            ("stops_plan", "'[]'"),
+            ("route_segments", "'[]'"),
+            ("route_summary", "'{}'"),
+        ):
+            _exec_isolated_sql(
+                f"UPDATE trips SET {col_name} = {sql_default} WHERE {col_name} IS NULL",
+                f"backfill trips.{col_name}",
+            )
+
+    if "travel_profiles" in existing_tables:
+        for col_name, sql_default in (
+            ("preferred_flight_cabin", "'economy'"),
+            ("preferred_airlines", "'[]'"),
+            ("preferred_seasons", "'[]'"),
+            ("dismissed_inferred_traits", "'[]'"),
+            ("corrected_inferred_traits", "'{}'"),
+            ("preferred_trip_duration_days", "4"),
+            ("personalization_enabled", "TRUE"),
+        ):
+            _exec_isolated_sql(
+                f"UPDATE travel_profiles SET {col_name} = {sql_default} WHERE {col_name} IS NULL",
+                f"backfill travel_profiles.{col_name}",
+            )
 
 
 def get_db():

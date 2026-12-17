@@ -79,11 +79,8 @@ export async function apiRequest<T = unknown>(
       typeof body === "object" && body !== null && "detail" in body
         ? String((body as { detail: unknown }).detail)
         : `Request failed (${res.status})`;
-    if (res.status === 401 && typeof window !== "undefined") {
-      // Clear stale token if expired
-      if (detail.toLowerCase().includes("token") || detail.toLowerCase().includes("authentication")) {
-        clearAuthSession();
-      }
+    if (auth && res.status === 401 && typeof window !== "undefined") {
+      clearAuthSession();
     }
     throw new ApiError(detail, res.status);
   }
