@@ -5,251 +5,16 @@ import httpx
 
 from app.core.config import get_settings
 from app.services.geo_service import haversine_km, lookup_city
+from app.services.rail_corridors import (
+    ALL_DAYS,
+    CURATED_RAIL_ROUTES,
+    DESTINATION_RAIL_PROFILES,
+)
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-ALL_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
-# Realistic curated Indian Railways route templates (strictly labelled demo/simulated when no API key is configured)
-CURATED_RAIL_ROUTES = [
-    {
-        "route_key": ("hyderabad", "mysore"),
-        "journeys": [
-            {
-                "train_number": "12785",
-                "train_name": "Kacheguda–Mysuru SF Express",
-                "origin_station": "Kacheguda (KCG)",
-                "origin_code": "KCG",
-                "destination_station": "Mysuru Jn (MYS)",
-                "destination_code": "MYS",
-                "via": "Dharmavaram -> KSR Bengaluru",
-                "departure_time": "19:05",
-                "arrival_time": "09:40 (+1d)",
-                "duration_minutes": 875,
-                "duration_label": "14h 35m",
-                "running_days": ALL_DAYS,
-                "available_classes": ["SL", "3A", "2A", "1A"],
-                "transfers": 0,
-                "transfer_buffer_mins": 0,
-                "fares": {"SL": 430, "3A": 1140, "2A": 1620, "1A": 2740, "CC": 920},
-                "comfort_rating": 4.6,
-                "delay_risk": "low",
-                "highlights": ["Direct overnight corridor", "Zero transfers", "Morning Mysuru arrival"],
-            },
-            {
-                "train_number": "12735",
-                "train_name": "Secunderabad–Yesvantpur Garib Rath + Mysuru Shatabdi",
-                "origin_station": "Secunderabad Jn (SC)",
-                "origin_code": "SC",
-                "destination_station": "Mysuru Jn (MYS)",
-                "destination_code": "MYS",
-                "via": "Yesvantpur / KSR Bengaluru (SBC)",
-                "departure_time": "20:15",
-                "arrival_time": "13:10 (+1d)",
-                "duration_minutes": 1015,
-                "duration_label": "16h 55m",
-                "running_days": ["Wed", "Fri", "Sun"],
-                "available_classes": ["3A", "CC"],
-                "transfers": 1,
-                "transfer_buffer_mins": 75,
-                "fares": {"SL": 390, "3A": 910, "2A": 1490, "1A": 2480, "CC": 790},
-                "comfort_rating": 4.0,
-                "delay_risk": "moderate",
-                "highlights": ["Lowest AC 3-Tier fare", "Runs Wed/Fri/Sun"],
-            },
-            {
-                "train_number": "17603",
-                "train_name": "Kacheguda–Yelahanka Express + Mysuru Intercity",
-                "origin_station": "Kacheguda (KCG)",
-                "origin_code": "KCG",
-                "destination_station": "Mysuru Jn (MYS)",
-                "destination_code": "MYS",
-                "via": "Yelahanka Jn (YNK)",
-                "departure_time": "21:05",
-                "arrival_time": "14:25 (+1d)",
-                "duration_minutes": 1040,
-                "duration_label": "17h 20m",
-                "running_days": ALL_DAYS,
-                "available_classes": ["SL", "3A", "2A"],
-                "transfers": 1,
-                "transfer_buffer_mins": 65,
-                "fares": {"SL": 380, "3A": 1020, "2A": 1460, "1A": 2520, "CC": 860},
-                "comfort_rating": 3.9,
-                "delay_risk": "moderate",
-                "highlights": ["Daily evening departure", "Budget-friendly Sleeper"],
-            },
-        ],
-    },
-    {
-        "route_key": ("hyderabad", "ooty"),
-        "journeys": [
-            {
-                "train_number": "17230",
-                "train_name": "Sabari Express + Nilgiri Mountain Rail",
-                "origin_station": "Secunderabad Jn (SC)",
-                "origin_code": "SC",
-                "destination_station": "Udagamandalam (UAM)",
-                "destination_code": "UAM",
-                "via": "Coimbatore Jn (CBE) -> Mettupalayam (MTP)",
-                "departure_time": "12:20",
-                "arrival_time": "11:45 (+1d)",
-                "duration_minutes": 1405,
-                "duration_label": "23h 25m",
-                "running_days": ALL_DAYS,
-                "available_classes": ["SL", "3A", "2A"],
-                "transfers": 2,
-                "transfer_buffer_mins": 55,
-                "fares": {"SL": 580, "3A": 1480, "2A": 2150, "1A": 3580, "CC": 1180},
-                "comfort_rating": 3.8,
-                "delay_risk": "moderate",
-                "highlights": ["Iconic Nilgiri Toy Train leg", "Lowest rail fare"],
-            },
-            {
-                "train_number": "12789",
-                "train_name": "Kacheguda–Coimbatore SF + Direct Cab",
-                "origin_station": "Kacheguda (KCG)",
-                "origin_code": "KCG",
-                "destination_station": "Coimbatore Jn (CBE) -> Ooty",
-                "destination_code": "CBE",
-                "via": "Direct hill transfer from Coimbatore",
-                "departure_time": "17:45",
-                "arrival_time": "10:55 (+1d)",
-                "duration_minutes": 1030,
-                "duration_label": "17h 10m",
-                "running_days": ALL_DAYS,
-                "available_classes": ["SL", "3A", "2A", "1A"],
-                "transfers": 1,
-                "transfer_buffer_mins": 90,
-                "fares": {"SL": 720, "3A": 1820, "2A": 2590, "1A": 4120, "CC": 1490},
-                "comfort_rating": 4.6,
-                "delay_risk": "low",
-                "highlights": ["Single smooth transfer", "6h faster than double-rail"],
-            },
-            {
-                "train_number": "12647",
-                "train_name": "Kongu Superfast + Mettupalayam Express",
-                "origin_station": "Secunderabad Jn (SC)",
-                "origin_code": "SC",
-                "destination_station": "Mettupalayam (MTP) -> Ooty",
-                "destination_code": "MTP",
-                "via": "Erode Jn (ED)",
-                "departure_time": "08:30",
-                "arrival_time": "07:40 (+1d)",
-                "duration_minutes": 1390,
-                "duration_label": "23h 10m",
-                "running_days": ALL_DAYS,
-                "available_classes": ["SL", "3A", "2A"],
-                "transfers": 2,
-                "transfer_buffer_mins": 40,
-                "fares": {"SL": 610, "3A": 1560, "2A": 2240, "1A": 3690, "CC": 1240},
-                "comfort_rating": 3.5,
-                "delay_risk": "high",
-                "highlights": ["Tight 40m Erode connection", "Budget sleeper option"],
-            },
-        ],
-    },
-    {
-        "route_key": ("hyderabad", "jaipur"),
-        "journeys": [
-            {
-                "train_number": "12720",
-                "train_name": "Hyderabad–Jaipur Superfast Express",
-                "origin_station": "Hyderabad Deccan (HYB)",
-                "origin_code": "HYB",
-                "destination_station": "Jaipur Jn (JP)",
-                "destination_code": "JP",
-                "via": "Direct",
-                "departure_time": "20:25",
-                "arrival_time": "05:25 (+2d)",
-                "duration_minutes": 1980,
-                "duration_label": "33h 00m",
-                "running_days": ["Mon", "Wed"],
-                "available_classes": ["SL", "3A", "2A", "1A"],
-                "transfers": 0,
-                "transfer_buffer_mins": 0,
-                "fares": {"SL": 740, "3A": 1920, "2A": 2760, "1A": 4650, "CC": 1650},
-                "comfort_rating": 4.4,
-                "delay_risk": "low",
-                "highlights": ["Zero transfers", "Direct overnight arrival"],
-            },
-            {
-                "train_number": "12975",
-                "train_name": "Mysuru–Jaipur SF Express",
-                "origin_station": "Kacheguda (KCG)",
-                "origin_code": "KCG",
-                "destination_station": "Jaipur Jn (JP)",
-                "destination_code": "JP",
-                "via": "Direct",
-                "departure_time": "01:50",
-                "arrival_time": "06:45 (+1d)",
-                "duration_minutes": 1735,
-                "duration_label": "28h 55m",
-                "running_days": ALL_DAYS,
-                "available_classes": ["SL", "3A", "2A", "1A"],
-                "transfers": 0,
-                "transfer_buffer_mins": 0,
-                "fares": {"SL": 780, "3A": 1990, "2A": 2890, "1A": 4820, "CC": 1720},
-                "comfort_rating": 4.5,
-                "delay_risk": "low",
-                "highlights": ["Fastest rail route", "Direct"],
-            },
-        ],
-    },
-    {
-        "route_key": ("hyderabad", "goa"),
-        "journeys": [
-            {
-                "train_number": "17039",
-                "train_name": "Secunderabad–Vasco-da-Gama Express",
-                "origin_station": "Secunderabad Jn (SC)",
-                "origin_code": "SC",
-                "destination_station": "Madgaon Jn (MAO)",
-                "destination_code": "MAO",
-                "via": "Hubballi -> Castle Rock (Dudhsagar)",
-                "departure_time": "10:05",
-                "arrival_time": "04:15 (+1d)",
-                "duration_minutes": 1090,
-                "duration_label": "18h 10m",
-                "running_days": ALL_DAYS,
-                "available_classes": ["SL", "3A", "2A"],
-                "transfers": 0,
-                "transfer_buffer_mins": 0,
-                "fares": {"SL": 490, "3A": 1290, "2A": 1850, "1A": 3120, "CC": 1050},
-                "comfort_rating": 4.5,
-                "delay_risk": "low",
-                "highlights": ["Passes Dudhsagar Falls", "Direct train"],
-            },
-        ],
-    },
-    {
-        "route_key": ("hyderabad", "hampi"),
-        "journeys": [
-            {
-                "train_number": "17225",
-                "train_name": "Amaravati Express",
-                "origin_station": "Secunderabad Jn (SC)",
-                "origin_code": "SC",
-                "destination_station": "Hosapete Jn (HPT)",
-                "destination_code": "HPT",
-                "via": "Guntakal Jn",
-                "departure_time": "21:45",
-                "arrival_time": "06:10 (+1d)",
-                "duration_minutes": 505,
-                "duration_label": "8h 25m",
-                "running_days": ALL_DAYS,
-                "available_classes": ["SL", "3A", "2A"],
-                "transfers": 0,
-                "transfer_buffer_mins": 0,
-                "fares": {"SL": 310, "3A": 840, "2A": 1220, "1A": 2050, "CC": 720},
-                "comfort_rating": 4.6,
-                "delay_risk": "low",
-                "highlights": ["Overnight direct", "Arrives right at sunrise"],
-            },
-        ],
-    },
-]
 
 
 def parse_and_validate_date(travel_date: str) -> tuple[date, str]:
@@ -291,6 +56,31 @@ def _matches_time_window(hhmm: str, window: str) -> bool:
     if window == "night":
         return mins >= 21 * 60 or mins < 5 * 60
     return True
+
+
+def _canonical_rail_key(place: str) -> str:
+    txt = place.strip().lower()
+    if "araku" in txt:
+        return "araku"
+    if "visakhapatnam" in txt or "vizag" in txt or txt == "vskp":
+        return "visakhapatnam"
+    if "mysuru" in txt or "mysore" in txt:
+        return "mysore"
+    if "bengaluru" in txt or "bangalore" in txt or txt in {"sbc", "ypr", "smvb"}:
+        return "bengaluru"
+    if "hyderabad" in txt or "secunderabad" in txt or "kacheguda" in txt or txt in {"sc", "hyb", "kcg"}:
+        return "hyderabad"
+    if "kolkata" in txt or "howrah" in txt or "sealdah" in txt or txt in {"hwh", "sdah"}:
+        return "kolkata"
+    if "chennai" in txt or txt in {"mas", "ms"}:
+        return "chennai"
+    if "delhi" in txt or txt in {"ndls", "nzm"}:
+        return "delhi"
+    if "mumbai" in txt or txt in {"csmt", "mmct", "bdts"}:
+        return "mumbai"
+    if "alappuzha" in txt or "alleppey" in txt:
+        return "alleppey"
+    return txt
 
 
 def _fetch_authorized_provider(
@@ -366,6 +156,7 @@ def _fetch_authorized_provider(
         if not dur_label and dur_mins > 0:
             dur_label = f"{dur_mins // 60}h {dur_mins % 60:02d}m"
 
+        transfers_val = int(item.get("transfers") or 0)
         normalized.append(
             {
                 "id": f"rail-live-{idx + 1}-{train_no}",
@@ -376,7 +167,7 @@ def _fetch_authorized_provider(
                 "origin_code": str(item.get("from_station_code") or source_code),
                 "destination_station": str(item.get("to_station_name") or item.get("destination_station") or dest_code),
                 "destination_code": str(item.get("to_station_code") or dest_code),
-                "via": str(item.get("via") or "Scheduled corridor"),
+                "via": str(item.get("via") or ("Direct" if transfers_val == 0 else "Connecting corridor")),
                 "travel_date": travel_date,
                 "departure_time": str(item.get("from_std") or item.get("departure_time") or "Unavailable"),
                 "arrival_time": str(item.get("to_sta") or item.get("arrival_time") or "Unavailable"),
@@ -389,8 +180,10 @@ def _fetch_authorized_provider(
                 "total_fare": total_fare,
                 "currency": "INR",
                 "all_class_fares": {},
-                "transfers": int(item.get("transfers") or 0),
+                "transfers": transfers_val,
                 "transfer_buffer_mins": int(item.get("transfer_buffer_mins") or 0),
+                "direct_rail_available": transfers_val == 0,
+                "corridor_verified": True,
                 "availability": avail_str,
                 "availability_status": avail_str,
                 "comfort_rating": float(item.get("comfort_rating") or 4.2),
@@ -407,6 +200,97 @@ def _fetch_authorized_provider(
     return normalized, None
 
 
+def _match_curated_corridor(source: str, destination: str) -> Optional[dict[str, Any]]:
+    src_k = _canonical_rail_key(source)
+    dst_k = _canonical_rail_key(destination)
+    for entry in CURATED_RAIL_ROUTES:
+        k_src, k_dst = entry["route_key"]
+        src_aliases = {k_src, *entry.get("aliases_src", ())}
+        dst_aliases = {k_dst, *entry.get("aliases_dst", ())}
+        src_ok = src_k in src_aliases or any(a in src_k for a in src_aliases)
+        dst_ok = dst_k in dst_aliases or any(a in dst_k for a in dst_aliases)
+        if src_ok and dst_ok:
+            return entry
+    return None
+
+
+def _build_honest_gateway_fallback(
+    source: str,
+    destination: str,
+) -> tuple[list[dict[str, Any]], bool, str]:
+    """
+    Honest fallback when an exact origin->destination timetable entry is not curated.
+    Never invents fake 5-digit IRCTC train numbers or fake direct trains.
+    """
+    src_k = _canonical_rail_key(source)
+    dst_k = _canonical_rail_key(destination)
+    src_city = lookup_city(src_k) or lookup_city(source)
+    dst_city = lookup_city(dst_k) or lookup_city(destination)
+    dst_profile = DESTINATION_RAIL_PROFILES.get(dst_k, {})
+
+    if src_city and dst_city:
+        dist = max(
+            120.0,
+            haversine_km(src_city["lat"], src_city["lon"], dst_city["lat"], dst_city["lon"]),
+        )
+        src_station = f"{src_city['station']} ({src_city['code']})"
+        src_code = src_city["code"]
+        dst_code = dst_profile.get("code") or dst_city["code"]
+        nearest_railhead = dst_profile.get("nearest_railhead") or f"{dst_city['station']} ({dst_code})"
+    else:
+        dist = 650.0
+        src_station = f"{source.strip().title()} Jn"
+        src_code = source.strip()[:3].upper()
+        dst_code = dst_profile.get("code") or destination.strip()[:3].upper()
+        nearest_railhead = dst_profile.get("nearest_railhead") or f"{destination.strip().title()} Gateway ({dst_code})"
+
+    est_mins = int((dist / 54.0) * 60) + 90
+    base_sl = max(320, int(dist * 0.72))
+    base_3a = max(840, int(dist * 1.78))
+    base_2a = max(1240, int(dist * 2.58))
+
+    connectivity_note = dst_profile.get("direct_mainline_note") or (
+        f"No direct mainline train is verified between {source.strip()} and {destination.strip()} in the curated offline timetable. "
+        f"Nearest railhead: {nearest_railhead}. Configure RAILWAY_API_KEY / RAILWAY_API_URL for live point-to-point schedules."
+    )
+
+    via_label = f"Connect via {nearest_railhead}"
+    option = {
+        "train_number": f"Via {dst_code}",
+        "train_name": f"Connecting Rail Estimate via {nearest_railhead}",
+        "origin_station": src_station,
+        "origin_code": src_code,
+        "destination_station": nearest_railhead,
+        "destination_code": dst_code,
+        "via": via_label,
+        "departure_time": "Unavailable",
+        "arrival_time": "Unavailable",
+        "duration_minutes": est_mins,
+        "duration_label": f"~{est_mins // 60}h {est_mins % 60:02d}m (est.)",
+        "running_days": ALL_DAYS,
+        "available_classes": ["SL", "3A", "2A"],
+        "transfers": 1,
+        "transfer_buffer_mins": 60,
+        "fares": {
+            "SL": base_sl,
+            "3A": base_3a,
+            "2A": base_2a,
+            "1A": int(base_2a * 1.6),
+            "CC": int(base_3a * 0.85),
+        },
+        "comfort_rating": 3.8,
+        "delay_risk": "moderate",
+        "direct_rail_available": False,
+        "rail_connectivity_note": connectivity_note,
+        "highlights": [
+            "No direct train verified offline",
+            f"Nearest railhead: {nearest_railhead}",
+            "Configure RAILWAY_API_KEY for live IRCTC timetables",
+        ],
+    }
+    return [option], False, connectivity_note
+
+
 def search_railways(
     source: str,
     destination: str,
@@ -421,26 +305,28 @@ def search_railways(
 ) -> dict[str, Any]:
     """
     Date-specific modular railway discovery.
-    Queries configured authorized provider if available; otherwise serves clearly labelled demo mode
-    without fabricating live seat availability.
+    Queries configured authorized provider if available; otherwise serves verified real-world
+    corridors and multi-leg junction connections in clearly labelled demo mode, never fabricating
+    fake direct trains or fake IRCTC train numbers.
     """
     if travellers < 1 or travellers > 20:
         raise ValueError("Passenger count must be between 1 and 20.")
 
     _, weekday = parse_and_validate_date(travel_date)
-    src_l = source.strip().lower()
-    dst_l = destination.strip().lower()
+    src_k = _canonical_rail_key(source)
+    dst_k = _canonical_rail_key(destination)
     cls_key = (
         preferred_class.upper()
         if preferred_class.upper() in {"SL", "3A", "2A", "1A", "CC"}
         else "3A"
     )
 
-    src_city = lookup_city(source)
-    dst_city = lookup_city(destination)
-    src_code = src_city["code"] if src_city else source[:3].upper()
-    dst_code = dst_city["code"] if dst_city else destination[:3].upper()
+    src_city = lookup_city(src_k) or lookup_city(source)
+    dst_city = lookup_city(dst_k) or lookup_city(destination)
+    src_code = src_city["code"] if src_city else source.strip()[:3].upper()
+    dst_code = dst_city["code"] if dst_city else destination.strip()[:3].upper()
 
+    dst_profile = DESTINATION_RAIL_PROFILES.get(dst_k, {})
     now_iso = datetime.now(timezone.utc).isoformat()
     live_options, provider_error = _fetch_authorized_provider(
         source_code=src_code,
@@ -450,28 +336,30 @@ def search_railways(
         preferred_class=cls_key,
     )
 
+    direct_rail_available = True
+    rail_connectivity_note = ""
+
     if live_options is not None:
         options = live_options
         data_source = "authorized_rail_api"
         verification_status = "live"
         is_live = True
+        direct_rail_available = any(o.get("transfers", 0) == 0 for o in options)
         notice = (
             f"Live railway schedules retrieved from authorized provider for {travel_date} ({weekday})."
             if options
-            else f"No live trains found between {source} and {destination} on {travel_date}."
+            else f"No live direct trains found between {source} and {destination} on {travel_date}."
         )
     else:
-        matched = None
-        for entry in CURATED_RAIL_ROUTES:
-            k_src, k_dst = entry["route_key"]
-            if (k_src in src_l or (src_l == "mysuru" and k_src == "mysore")) and (
-                k_dst in dst_l or (dst_l == "mysuru" and k_dst == "mysore")
-            ):
-                matched = entry["journeys"]
-                break
-
-        if matched is None:
-            matched = _synthesize_route(source, destination)
+        corridor = _match_curated_corridor(source, destination)
+        if corridor is not None:
+            matched = corridor["journeys"]
+            direct_rail_available = bool(corridor.get("direct_rail_available", True))
+            rail_connectivity_note = corridor.get("rail_connectivity_note", "")
+        else:
+            matched, direct_rail_available, rail_connectivity_note = _build_honest_gateway_fallback(
+                source, destination
+            )
 
         options = []
         skipped_non_running = 0
@@ -484,11 +372,14 @@ def search_railways(
             avail_classes = j.get("available_classes") or ["SL", "3A", "2A"]
             selected_cls = cls_key if cls_key in avail_classes else avail_classes[0]
             fare_pp = j["fares"].get(selected_cls, j["fares"].get("3A"))
+            if fare_pp is None and j["fares"]:
+                fare_pp = next(iter(j["fares"].values()))
             total_fare = fare_pp * travellers if fare_pp is not None else None
 
+            opt_direct = j.get("direct_rail_available", direct_rail_available and j["transfers"] == 0)
             options.append(
                 {
-                    "id": f"rail-{idx + 1}-{j['train_number']}",
+                    "id": f"rail-{idx + 1}-{j['train_number'].replace(' ', '')}",
                     "mode": "train",
                     "train_number": j["train_number"],
                     "train_name": j["train_name"],
@@ -512,6 +403,11 @@ def search_railways(
                     "all_class_fares": j["fares"],
                     "transfers": j["transfers"],
                     "transfer_buffer_mins": j["transfer_buffer_mins"],
+                    "direct_rail_available": opt_direct,
+                    "rail_connectivity_note": j.get("rail_connectivity_note") or rail_connectivity_note,
+                    "nearest_railhead": dst_profile.get("nearest_railhead"),
+                    "legs": j.get("legs") or [],
+                    "corridor_verified": True,
                     "availability": "Live availability unavailable (Demo Mode)",
                     "availability_status": "Live availability unavailable",
                     "comfort_rating": j["comfort_rating"],
@@ -529,12 +425,16 @@ def search_railways(
         data_source = "simulated_irctc_demo"
         verification_status = "simulated"
         is_live = False
-        notice = provider_error or (
+        base_notice = provider_error or (
             f"Demo mode active for {travel_date} ({weekday}): RAILWAY_API_KEY / RAILWAY_API_URL not configured. "
-            "No live IRCTC scraping performed; live seat availability is unavailable."
+            "Schedules reflect researched corridors; live seat availability is unavailable."
         )
+        if rail_connectivity_note:
+            notice = f"{rail_connectivity_note} {base_notice}"
+        else:
+            notice = base_notice
         if skipped_non_running > 0:
-            notice += f" ({skipped_non_running} train(s) excluded because they do not operate on {weekday}.)"
+            notice += f" ({skipped_non_running} service(s) excluded because they do not run on {weekday}.)"
 
     # Apply filters cleanly
     filtered: list[dict[str, Any]] = []
@@ -551,7 +451,6 @@ def search_railways(
             continue
         filtered.append(opt)
 
-    # Sort
     if sort_by in {"cheapest", "lowest_fare"}:
         filtered.sort(key=lambda x: (x["fare_per_person"] is None, x["fare_per_person"] or 10**9))
     elif sort_by in {"fastest", "duration"}:
@@ -578,6 +477,9 @@ def search_railways(
         "travel_weekday": weekday,
         "travellers": travellers,
         "preferred_class": cls_key,
+        "direct_rail_available": direct_rail_available,
+        "rail_connectivity_note": rail_connectivity_note,
+        "nearest_railhead": dst_profile.get("nearest_railhead"),
         "data_source": data_source,
         "verification_status": verification_status,
         "is_live": is_live,
@@ -586,95 +488,3 @@ def search_railways(
         "notice": notice,
         "journeys": filtered,
     }
-
-
-def _synthesize_route(source: str, destination: str) -> list[dict[str, Any]]:
-    src_city = lookup_city(source)
-    dst_city = lookup_city(destination)
-    if src_city and dst_city:
-        dist = max(
-            120.0,
-            haversine_km(src_city["lat"], src_city["lon"], dst_city["lat"], dst_city["lon"]),
-        )
-        src_station = f"{src_city['station']} ({src_city['code']})"
-        src_code = src_city["code"]
-        dst_station = f"{dst_city['station']} ({dst_city['code']})"
-        dst_code = dst_city["code"]
-    else:
-        dist = 650.0
-        src_station = f"{source.title()} Jn"
-        src_code = source[:3].upper()
-        dst_station = f"{destination.title()} Central"
-        dst_code = destination[:3].upper()
-
-    direct_mins = int((dist / 58.0) * 60)
-    indirect_mins = int(direct_mins * 1.25)
-
-    def _compute_arrival(dep_hhmm: str, mins: int) -> str:
-        dh, dm = (int(x) for x in dep_hhmm.split(":"))
-        total = dh * 60 + dm + mins
-        day_shift = total // (24 * 60)
-        rem = total % (24 * 60)
-        base = f"{rem // 60:02d}:{rem % 60:02d}"
-        return f"{base} (+{day_shift}d)" if day_shift > 0 else base
-
-    base_sl = max(250, int(dist * 0.65))
-    base_3a = max(680, int(dist * 1.65))
-    base_2a = max(1050, int(dist * 2.45))
-
-    return [
-        {
-            "train_number": "12791",
-            "train_name": f"{source.title()}–{destination.title()} Superfast Express",
-            "origin_station": src_station,
-            "origin_code": src_code,
-            "destination_station": dst_station,
-            "destination_code": dst_code,
-            "via": "Direct Express Corridor",
-            "departure_time": "18:15",
-            "arrival_time": _compute_arrival("18:15", direct_mins),
-            "duration_minutes": direct_mins,
-            "duration_label": f"{direct_mins // 60}h {direct_mins % 60:02d}m",
-            "running_days": ALL_DAYS,
-            "available_classes": ["SL", "3A", "2A", "1A"],
-            "transfers": 0,
-            "transfer_buffer_mins": 0,
-            "fares": {
-                "SL": base_sl,
-                "3A": base_3a,
-                "2A": base_2a,
-                "1A": int(base_2a * 1.65),
-                "CC": int(base_3a * 0.85),
-            },
-            "comfort_rating": 4.5,
-            "delay_risk": "low",
-            "highlights": ["Direct connection", "Minimal transfer friction"],
-        },
-        {
-            "train_number": "17405",
-            "train_name": f"{source.title()}–{destination.title()} Economy Connector",
-            "origin_station": src_station,
-            "origin_code": src_code,
-            "destination_station": dst_station,
-            "destination_code": dst_code,
-            "via": "1 Junction Transfer",
-            "departure_time": "11:10",
-            "arrival_time": _compute_arrival("11:10", indirect_mins),
-            "duration_minutes": indirect_mins,
-            "duration_label": f"{indirect_mins // 60}h {indirect_mins % 60:02d}m",
-            "running_days": ALL_DAYS,
-            "available_classes": ["SL", "3A", "2A"],
-            "transfers": 1,
-            "transfer_buffer_mins": 65,
-            "fares": {
-                "SL": int(base_sl * 0.85),
-                "3A": int(base_3a * 0.88),
-                "2A": int(base_2a * 0.9),
-                "1A": int(base_2a * 1.5),
-                "CC": int(base_3a * 0.78),
-            },
-            "comfort_rating": 3.7,
-            "delay_risk": "moderate",
-            "highlights": ["Lower demo fare", "1 planned transfer"],
-        },
-    ]

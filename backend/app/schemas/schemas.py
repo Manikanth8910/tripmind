@@ -204,12 +204,44 @@ class SelectJourneyRequest(BaseModel):
 
 
 # --- Trips & Itinerary ---
+class DestinationStopInput(BaseModel):
+    destination: str = Field(min_length=2, max_length=150)
+    days: int = Field(default=2, ge=1, le=21)
+    stay_preference: Optional[str] = None
+    notes: str = Field(default="", max_length=500)
+
+
+class MultiDestRoutePreviewRequest(BaseModel):
+    origin: str = Field(min_length=2, max_length=150)
+    stops: list[DestinationStopInput] = Field(min_length=1, max_length=12)
+    return_to_origin: bool = True
+    travellers_count: int = Field(default=2, ge=1, le=20)
+    budget_per_person: float = Field(default=15000.0, gt=0)
+    start_date: Optional[str] = None
+    accommodation_preference: str = Field(default="balanced")
+    interests: list[str] = Field(default_factory=list)
+
+
+class TripStopsUpdateRequest(BaseModel):
+    origin: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    stops: list[DestinationStopInput] = Field(min_length=1, max_length=12)
+    return_to_origin: bool = True
+    preserve_unaffected_stops: bool = True
+
+
+class TripSegmentRegenerateRequest(BaseModel):
+    stop_index: Optional[int] = Field(default=None, ge=0)
+    destination: Optional[str] = None
+
+
 class TripCreateRequest(BaseModel):
     title: Optional[str] = None
     origin: str = Field(min_length=2, max_length=150)
     destination: str = Field(min_length=2, max_length=150)
+    destinations: Optional[list[DestinationStopInput]] = None
+    return_to_origin: bool = True
     start_date: str = Field(min_length=4, max_length=30)
-    days: int = Field(default=5, ge=1, le=21)
+    days: int = Field(default=5, ge=1, le=35)
     travellers_count: int = Field(default=1, ge=1, le=20)
     budget_per_person: float = Field(default=15000.0, gt=0)
     total_budget: Optional[float] = Field(default=None, gt=0)
@@ -242,6 +274,7 @@ class TripUpdateRequest(BaseModel):
     status: Optional[str] = None
     selected_tier: Optional[Literal["budget", "balanced", "comfort"]] = None
     travel_pace: Optional[str] = None
+    return_to_origin: Optional[bool] = None
 
 
 class ItineraryItemCreate(BaseModel):
@@ -430,8 +463,8 @@ class GroupExpenseCreateRequest(BaseModel):
 class GroupCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=200)
     origin: str = Field(default="Hyderabad", max_length=150)
-    destination: str = Field(min_length=2, max_length=150)
-    days: int = Field(default=5, ge=1, le=21)
+    destination: str = Field(min_length=2, max_length=300)
+    days: int = Field(default=5, ge=1, le=35)
     trip_id: Optional[int] = None
     members: list[GroupMemberInput] = Field(default_factory=list)
 

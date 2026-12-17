@@ -1,3 +1,5 @@
+"use client";
+
 import React from "react";
 import { cn } from "@/lib/utils";
 
@@ -181,6 +183,100 @@ export function Input({
       {...props}
     />
   );
+}
+
+/**
+ * String-backed numeric field so users can clear "0" or type negative deltas (e.g. "-2") cleanly.
+ */
+export function NumericInput({
+  value,
+  onValueChange,
+  min,
+  max,
+  fallback = 0,
+  allowNegative = false,
+  allowDecimal = false,
+  unstyled = false,
+  className,
+  onFocus,
+  onBlur,
+  ...props
+}: Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type"> & {
+  value: number;
+  onValueChange: (val: number) => void;
+  min?: number;
+  max?: number;
+  fallback?: number;
+  allowNegative?: boolean;
+  allowDecimal?: boolean;
+  unstyled?: boolean;
+}) {
+  const [text, setText] = React.useState<string>(() => String(value));
+  const [focused, setFocused] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!focused) {
+      setText(String(value));
+    }
+  }, [value, focused]);
+
+  const clampVal = (num: number) => {
+    let next = num;
+    if (min !== undefined && next < min) next = min;
+    if (max !== undefined && next > max) next = max;
+    return next;
+  };
+
+  const parseValue = (raw: string) => {
+    const parsed = allowDecimal ? parseFloat(raw) : parseInt(raw, 10);
+    return Number.isNaN(parsed) ? null : parsed;
+  };
+
+  const inputProps: React.InputHTMLAttributes<HTMLInputElement> = {
+    type: "text",
+    inputMode: allowDecimal ? "decimal" : "numeric",
+    value: text,
+    className: unstyled ? cn("tabular-nums", className) : cn("tabular-nums", className),
+    onFocus: (e) => {
+      setFocused(true);
+      onFocus?.(e);
+    },
+    onChange: (e) => {
+      const raw = e.target.value;
+      const pattern = allowNegative
+        ? allowDecimal
+          ? /^-?\d*\.?\d*$/
+          : /^-?\d*$/
+        : allowDecimal
+        ? /^\d*\.?\d*$/
+        : /^\d*$/;
+      if (!pattern.test(raw)) return;
+      setText(raw);
+      if (raw === "" || raw === "-" || raw === "." || raw === "-.") {
+        onValueChange(clampVal(fallback));
+        return;
+      }
+      const parsed = parseValue(raw);
+      if (parsed !== null) {
+        onValueChange(clampVal(parsed));
+      }
+    },
+    onBlur: (e) => {
+      setFocused(false);
+      const parsed = parseValue(text);
+      const finalVal = clampVal(parsed ?? fallback);
+      onValueChange(finalVal);
+      setText(String(finalVal));
+      onBlur?.(e);
+    },
+    ...props,
+  };
+
+  if (unstyled) {
+    return <input {...inputProps} />;
+  }
+
+  return <Input {...inputProps} />;
 }
 
 export function Select({

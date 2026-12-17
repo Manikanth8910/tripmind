@@ -213,15 +213,31 @@ class ItineraryAgent:
                 # Guarantee check-in never overlaps outbound arrival transfer
                 checkin_start_m = max(checkin_start_m, out_end_m + 10)
                 checkin_end_m = min(1320, checkin_start_m + 75)
-                service_tag = (
-                    f" (Train {ident})"
-                    if tr_mode == "train" and ident
-                    else f" (Flight {ident})"
-                    if tr_mode == "flight" and ident
-                    else f" ({ident})"
-                    if ident
-                    else ""
+                if "+" in str(ident) and tr_mode == "train":
+                    service_tag = f" (Trains {ident})"
+                elif tr_mode == "train" and ident:
+                    service_tag = f" ({ident})" if str(ident).lower().startswith(("via ", "connecting")) else f" (Train {ident})"
+                elif tr_mode == "flight" and ident:
+                    service_tag = f" (Flight {ident})"
+                elif ident:
+                    service_tag = f" ({ident})"
+                else:
+                    service_tag = ""
+
+                legs = tr.get("legs") or []
+                leg_summary = ""
+                if legs:
+                    leg_summary = " · ".join(
+                        f"Leg {lg.get('leg_number', idx + 1)}: {lg.get('train_number', '')} {lg.get('train_name', '')} ({lg.get('from_code', '')} {lg.get('departure_time', '')} → {lg.get('to_code', '')} {lg.get('arrival_time', '')})"
+                        for idx, lg in enumerate(legs)
+                    )
+                note_prefix = (
+                    f"{leg_summary}."
+                    if leg_summary
+                    else f"Depart {origin} ({tr_dep}) arriving {dest_name} gateway ({tr_arr})."
                 )
+                note_text = f"{note_prefix} {tr.get('availability_status', '')}".strip()
+
                 items.append(
                     {
                         "day_number": 1,
@@ -240,7 +256,7 @@ class ItineraryAgent:
                         "transport_suggestion": f"{tr_mode.title()} arrival at {tr_arr} -> {checkin_tr['recommended_label']}",
                         "estimated_cost": float(tr.get("total_fare") or 0.0),
                         "info_url": tr.get("booking_url") or _info_link(dest_name, "railway station"),
-                        "notes": f"Depart {origin} ({tr_dep}) arriving {dest_name} gateway ({tr_arr}). {tr.get('availability_status', '')}".strip(),
+                        "notes": note_text,
                         "source_meta": {
                             "source_name": tr.get("data_source") or "Transport Discovery",
                             "verification_status": "live" if tr.get("is_live") else "estimate",

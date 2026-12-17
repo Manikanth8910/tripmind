@@ -31,7 +31,7 @@ class RailwayAgent:
             reasons = list(j["highlights"])
 
             if signals.get("avoid_long_transfers"):
-                if j["transfers"] <= 1 and j["transfer_buffer_mins"] != 40:
+                if j["transfers"] == 0 or (j["transfers"] == 1 and j["transfer_buffer_mins"] >= 50):
                     score += 45.0
                     reasons.append("Memory-aligned: minimizes transfers & avoids tight connections")
                 else:
@@ -55,6 +55,9 @@ class RailwayAgent:
         return {
             "recommended": top_pick,
             "alternatives": ranked,
+            "direct_rail_available": search_res.get("direct_rail_available", True),
+            "rail_connectivity_note": search_res.get("rail_connectivity_note", ""),
+            "nearest_railhead": search_res.get("nearest_railhead"),
             "data_source": search_res["data_source"],
             "verification_status": search_res["verification_status"],
             "notice": search_res["notice"],

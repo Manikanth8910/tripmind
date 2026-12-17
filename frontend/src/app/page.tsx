@@ -13,7 +13,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { Button, EditorialImage, SectionLabel } from "@/components/ui/primitives";
+import { Button, EditorialImage, NumericInput, SectionLabel } from "@/components/ui/primitives";
 import { apiRequest } from "@/lib/api";
 import { EDITORIAL_IMAGERY, getDestinationImage } from "@/lib/imagery";
 import { formatINR } from "@/lib/utils";
@@ -251,12 +251,13 @@ export default function LandingPage() {
                   </span>
                   <div className="flex items-center gap-2">
                     <Users className="h-3.5 w-3.5 text-[#D8B491] shrink-0" />
-                    <input
-                      type="number"
+                    <NumericInput
+                      unstyled
                       min={1}
                       max={20}
+                      fallback={1}
                       value={heroTravellers}
-                      onChange={(e) => setHeroTravellers(Number(e.target.value) || 1)}
+                      onValueChange={setHeroTravellers}
                       className="w-full bg-transparent text-sm text-[#FFFCF5] focus:outline-none"
                     />
                   </div>

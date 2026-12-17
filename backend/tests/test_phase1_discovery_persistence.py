@@ -409,3 +409,74 @@ def test_5_error_handling_validation_timeouts_and_expired_cache(client):
         )
         assert db_err.status_code == 500
         assert "database error" in db_err.json()["detail"].lower()
+
+
+
+def test_6_honest_connecting_corridors_araku_coorg_munnar_and_no_fabricated_trains(client):
+    dep_date = _future_date(days_ahead=14, target_weekday=2)  # Wednesday
+
+    # 1. Hyderabad -> Araku has NO direct train; must explain Visakhapatnam (VSKP) 2-leg routing
+    araku = client.post(
+        "/api/railways/search",
+        json={
+            "source": "Hyderabad",
+            "destination": "Araku",
+            "travel_date": dep_date,
+            "travellers": 2,
+            "preferred_class": "3A",
+        },
+    )
+    assert araku.status_code == 200
+    a_data = araku.json()
+    assert a_data["direct_rail_available"] is False
+    assert "visakhapatnam" in a_data["rail_connectivity_note"].lower()
+    assert len(a_data["journeys"]) >= 2
+    for j in a_data["journeys"]:
+        assert j["transfers"] >= 1
+        assert "17405" not in j["train_number"]
+        assert "12791" not in j["train_number"]
+        assert "economy connector" not in j["train_name"].lower()
+        assert len(j.get("legs") or []) == 2
+        assert j["legs"][0]["to_code"] == "VSKP"
+        assert j["legs"][1]["to_code"] == "ARK"
+
+    # Filtering direct-only for Hyderabad -> Araku returns no fabricated direct trains
+    araku_direct = client.post(
+        "/api/railways/search",
+        json={
+            "source": "Hyderabad",
+            "destination": "Araku",
+            "travel_date": dep_date,
+            "travellers": 2,
+            "journey_type": "direct",
+        },
+    )
+    assert araku_direct.status_code == 200
+    assert araku_direct.json()["journeys"] == []
+
+    # 2. Coorg & Munnar have NO railway stations; must link honest gateway hubs (MYS / AWY)
+    coorg = client.post(
+        "/api/railways/search",
+        json={"source": "Hyderabad", "destination": "Coorg", "travel_date": dep_date, "travellers": 2},
+    ).json()
+    assert coorg["direct_rail_available"] is False
+    assert "no railway station" in coorg["rail_connectivity_note"].lower()
+    assert coorg["journeys"][0]["train_number"] == "12785"
+    assert coorg["journeys"][0]["transfers"] == 1
+
+    munnar = client.post(
+        "/api/railways/search",
+        json={"source": "Hyderabad", "destination": "Munnar", "travel_date": dep_date, "travellers": 2},
+    ).json()
+    assert munnar["direct_rail_available"] is False
+    assert "aluva" in munnar["rail_connectivity_note"].lower()
+    assert munnar["journeys"][0]["train_number"] == "17230"
+
+    # 3. Uncurated pair never invents fake 5-digit IRCTC numbers
+    uncurated = client.post(
+        "/api/railways/search",
+        json={"source": "Pune", "destination": "Shillong", "travel_date": dep_date, "travellers": 1},
+    ).json()
+    assert uncurated["direct_rail_available"] is False
+    assert uncurated["journeys"][0]["transfers"] >= 1
+    assert uncurated["journeys"][0]["train_number"] not in {"12791", "17405"}

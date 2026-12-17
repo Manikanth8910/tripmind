@@ -26,6 +26,7 @@ import {
   CardContent,
   CardHeader,
   Input,
+  NumericInput,
   SectionLabel,
   Select,
   StatusNotice,
@@ -164,12 +165,19 @@ const PRESET_4_FRIENDS: GroupMember[] = [
 
 function GroupTravelContent() {
   const searchParams = useSearchParams();
+  const linkedTripIdParam = searchParams.get("tripId");
   const [groups, setGroups] = useState<GroupTripData[]>([]);
   const [activeGroup, setActiveGroup] = useState<GroupTripData | null>(null);
-  const [groupName, setGroupName] = useState("Nilgiri Friends Squad");
-  const [origin, setOrigin] = useState("Hyderabad");
-  const [destination, setDestination] = useState("Ooty");
-  const [days, setDays] = useState(5);
+  const [groupName, setGroupName] = useState(
+    searchParams.get("name") || "Nilgiri Friends Squad"
+  );
+  const [origin, setOrigin] = useState(searchParams.get("origin") || "Hyderabad");
+  const [destination, setDestination] = useState(
+    searchParams.get("destination") || "Ooty"
+  );
+  const [days, setDays] = useState(
+    Math.max(1, Number(searchParams.get("days") || "5") || 5)
+  );
 
   const [joinCode, setJoinCode] = useState(searchParams.get("join") || "");
   const [joinBudget, setJoinBudget] = useState(14000);
@@ -231,6 +239,7 @@ function GroupTravelContent() {
           origin,
           destination,
           days,
+          trip_id: linkedTripIdParam ? Number(linkedTripIdParam) : null,
           members: PRESET_4_FRIENDS,
         }),
       });
@@ -426,12 +435,12 @@ function GroupTravelContent() {
             </div>
             <div>
               <label className="block text-xs font-medium text-[#75675A] mb-1">Days</label>
-              <Input
-                type="number"
+              <NumericInput
                 min={1}
                 max={21}
+                fallback={5}
                 value={days}
-                onChange={(e) => setDays(Number(e.target.value) || 5)}
+                onValueChange={setDays}
               />
             </div>
           </div>
@@ -481,11 +490,11 @@ function GroupTravelContent() {
               </Button>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <Input
-                type="number"
+              <NumericInput
                 min={2000}
+                fallback={14000}
                 value={joinBudget}
-                onChange={(e) => setJoinBudget(Number(e.target.value) || 14000)}
+                onValueChange={setJoinBudget}
                 placeholder="My Budget ₹"
               />
               <Select value={joinTransport} onChange={(e) => setJoinTransport(e.target.value)}>
@@ -590,11 +599,12 @@ function GroupTravelContent() {
                         onChange={(e) => setMemName(e.target.value)}
                         required
                       />
-                      <Input
-                        type="number"
+                      <NumericInput
                         placeholder="Budget ₹"
+                        min={0}
+                        fallback={10000}
                         value={memBudget}
-                        onChange={(e) => setMemBudget(Number(e.target.value) || 10000)}
+                        onValueChange={setMemBudget}
                         required
                       />
                     </div>
@@ -703,11 +713,12 @@ function GroupTravelContent() {
                     required
                   />
                   <div className="grid grid-cols-3 gap-2">
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={1}
+                      fallback={0}
+                      allowDecimal
                       value={expAmount}
-                      onChange={(e) => setExpAmount(Number(e.target.value) || 0)}
+                      onValueChange={setExpAmount}
                     />
                     <Select value={expPaidBy} onChange={(e) => setExpPaidBy(e.target.value)}>
                       {activeGroup.members.map((m) => (

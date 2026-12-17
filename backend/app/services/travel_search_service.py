@@ -116,6 +116,9 @@ class TravelSearchService:
                 "is_live": rail_res["is_live"],
                 "last_updated": rail_res["last_updated"],
                 "provider_error": rail_res.get("provider_error"),
+                "direct_rail_available": rail_res.get("direct_rail_available", True),
+                "rail_connectivity_note": rail_res.get("rail_connectivity_note", ""),
+                "nearest_railhead": rail_res.get("nearest_railhead"),
                 "notice": rail_res["notice"],
                 "count": len(trains),
             }

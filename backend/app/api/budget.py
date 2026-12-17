@@ -46,6 +46,11 @@ def _budget_payload(db: Session, trip) -> dict:
         "trip_id": trip.id,
         "trip_title": trip.title,
         "travellers_count": trip.travellers_count,
+        "days": trip.days,
+        "is_multi_destination": bool(getattr(trip, "is_multi_destination", False)),
+        "per_destination_costs": (trip.budget_breakdown or {}).get("per_destination_costs", []),
+        "intercity_transport_total": (trip.budget_breakdown or {}).get("intercity_transport_total", 0),
+        "daily_average_spend": round(float(summary.get("total_estimated") or 0) / max(1, trip.days), 2),
         "summary": summary,
         "expenses": [_serialize_expense(e) for e in expenses],
     }

@@ -54,6 +54,10 @@ def _recompute_day_distances(db: Session, trip: Trip) -> None:
         prev_lat, prev_lon = base_lat, base_lon
         for idx, it in enumerate(items):
             it.order_index = idx
+            if it.category == "transit":
+                if it.latitude is not None and it.longitude is not None:
+                    prev_lat, prev_lon = float(it.latitude), float(it.longitude)
+                continue
             if it.latitude is not None and it.longitude is not None and it.category != "checkin":
                 dist = haversine_km(prev_lat, prev_lon, float(it.latitude), float(it.longitude))
                 t_mins = estimate_travel_minutes(dist, terrain=terrain)
@@ -168,10 +172,18 @@ def add_itinerary_item(
                 "review_count": matched_attr.get("review_count"),
             }
 
+    stop_dest_for_add = trip.destination
+    for sp in (getattr(trip, "stops_plan", None) or []):
+        dr = sp.get("day_range") or []
+        if len(dr) == 2 and dr[0] <= payload.day_number <= dr[1]:
+            stop_dest_for_add = sp.get("destination") or stop_dest_for_add
+            break
+
     item = ItineraryItem(
         trip_id=trip.id,
         day_number=payload.day_number,
         order_index=order_idx,
+        destination_name=stop_dest_for_add,
         title=payload.title.strip(),
         category=payload.category,
         location_name=payload.location_name or payload.title.strip(),
@@ -357,13 +369,20 @@ def regenerate_itinerary_day(
     if day_number < 1 or day_number > trip.days:
         raise HTTPException(status_code=422, detail=f"Day number must be between 1 and {trip.days}.")
 
+    target_stop_dest = trip.destination
+    for sp in (getattr(trip, "stops_plan", None) or []):
+        dr = sp.get("day_range") or []
+        if len(dr) == 2 and dr[0] <= day_number <= dr[1]:
+            target_stop_dest = sp.get("destination") or target_stop_dest
+            break
+
     mem_ctx = memory_agent.recall_for_planning(
-        db=db, user_id=current_user.id, origin=trip.origin, destination=trip.destination
+        db=db, user_id=current_user.id, origin=trip.origin, destination=target_stop_dest
     )
     signals = mem_ctx.get("signals") or {}
     dest_data = destination_agent.resolve_destination(
         db=db,
-        destination_name=trip.destination,
+        destination_name=target_stop_dest,
         interests=trip.interests or [],
         memory_signals=signals,
     )
@@ -412,6 +431,7 @@ def regenerate_itinerary_day(
                 trip_id=trip.id,
                 day_number=day_number,
                 order_index=offset + idx,
+                destination_name=target_stop_dest,
                 title=item_data["title"],
                 category=item_data.get("category", "attraction"),
                 location_name=item_data.get("location_name", ""),
@@ -472,12 +492,24 @@ def get_trip_map_intelligence(
     db: Session = Depends(get_db),
 ):
     trip = get_owned_trip(db, trip_id, current_user.id)
+    stops_plan = list(getattr(trip, "stops_plan", None) or [])
+    route_segments = list(getattr(trip, "route_segments", None) or [])
+    target_dest_for_map = trip.destination
+    if stops_plan:
+        if day is not None:
+            for sp in stops_plan:
+                dr = sp.get("day_range") or []
+                if len(dr) == 2 and dr[0] <= day <= dr[1]:
+                    target_dest_for_map = sp.get("destination") or target_dest_for_map
+                    break
+        else:
+            target_dest_for_map = stops_plan[0].get("destination") or target_dest_for_map
     dest_data = destination_agent.resolve_destination(
         db=db,
-        destination_name=trip.destination,
+        destination_name=target_dest_for_map,
         interests=trip.interests or [],
     )
-    city_geo = lookup_city(trip.destination) or {}
+    city_geo = lookup_city(target_dest_for_map) or {}
     terrain = (
         "hill"
         if any(
@@ -584,6 +616,11 @@ def get_trip_map_intelligence(
         "trip_id": trip.id,
         "origin": trip.origin,
         "destination": trip.destination,
+        "is_multi_destination": bool(getattr(trip, "is_multi_destination", False)),
+        "return_to_origin": bool(True if getattr(trip, "return_to_origin", None) is None else trip.return_to_origin),
+        "stops_plan": stops_plan,
+        "route_segments": route_segments,
+        "route_summary": getattr(trip, "route_summary", None) or {},
         "gateways": gateways,
         "accommodation": stay_pin,
         "itinerary_pins": itinerary_pins,

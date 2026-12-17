@@ -41,6 +41,10 @@ interface TripSummary {
   total_budget: number;
   selected_tier: string;
   status: string;
+  is_multi_destination?: boolean;
+  return_to_origin?: boolean;
+  stops_plan?: Array<{ destination: string; days: number }>;
+  route_summary?: { total_distance_km?: number; total_travel_hours?: number };
   budget_breakdown: { total_estimated?: number };
   reality_check: { overall_score?: number; warnings?: Array<unknown> };
   recommended_transport?: { train_name?: string; train_number?: string; mode?: string };
@@ -189,18 +193,27 @@ export default function MyTripsPage() {
                 >
                   <div className="h-44 relative overflow-hidden">
                     <EditorialImage
-                      src={getDestinationImage(trip.destination)}
+                      src={getDestinationImage(
+                        trip.is_multi_destination && trip.stops_plan?.length
+                          ? trip.stops_plan[0].destination
+                          : trip.destination
+                      )}
                       alt={trip.destination}
                       className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-[#241B16]/85 via-[#241B16]/20 to-transparent" />
-                    <div className="absolute top-3.5 left-3.5 flex items-center gap-2">
+                    <div className="absolute top-3.5 left-3.5 flex flex-wrap items-center gap-2">
                       <Badge variant="espresso" className="capitalize">
                         {trip.selected_tier}
                       </Badge>
                       <Badge variant={score >= 80 ? "olive" : "amber"}>
                         <ShieldCheck className="h-3 w-3" /> {score}% feasible
                       </Badge>
+                      {trip.is_multi_destination && trip.stops_plan && (
+                        <Badge variant="bronze">
+                          {trip.stops_plan.length}-Stop Circuit
+                        </Badge>
+                      )}
                     </div>
                     <button
                       onClick={() => handleDelete(trip.id)}
@@ -210,8 +223,11 @@ export default function MyTripsPage() {
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                     <div className="absolute bottom-3.5 left-4 right-4 text-[#FFFCF5]">
-                      <p className="text-[11px] uppercase tracking-[0.16em] text-[#D8B491] flex items-center gap-1">
-                        <MapPin className="h-3 w-3" /> {trip.origin} → {trip.destination}
+                      <p className="text-[11px] uppercase tracking-[0.16em] text-[#D8B491] flex items-center gap-1 truncate">
+                        <MapPin className="h-3 w-3 shrink-0" /> {trip.origin} → {trip.destination}
+                        {trip.is_multi_destination && trip.route_summary?.total_distance_km
+                          ? ` · ~${trip.route_summary.total_distance_km} km`
+                          : ""}
                       </p>
                       <h3 className="type-destination-title text-[#FFFCF5] mt-0.5 truncate">{trip.title}</h3>
                     </div>

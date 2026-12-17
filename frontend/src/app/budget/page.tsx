@@ -21,6 +21,7 @@ import {
   CardContent,
   CardHeader,
   Input,
+  NumericInput,
   SectionLabel,
   Select,
   StatusNotice,
@@ -62,6 +63,20 @@ interface BudgetResponse {
   trip_id: number;
   trip_title: string;
   travellers_count: number;
+  days?: number;
+  is_multi_destination?: boolean;
+  intercity_transport_total?: number;
+  daily_average_spend?: number;
+  per_destination_costs?: Array<{
+    stop_index: number;
+    destination: string;
+    days: number;
+    accommodation: number;
+    food: number;
+    local_transport: number;
+    activities: number;
+    total: number;
+  }>;
   summary: {
     total_budget: number;
     total_estimated: number;
@@ -303,24 +318,25 @@ function BudgetContent() {
                 <label className="block font-medium text-[#30251F] mb-1">
                   Overall Trip Budget (₹)
                 </label>
-                <Input
-                  type="number"
+                <NumericInput
                   min={1000}
+                  fallback={15000}
                   value={overallBudgetInput}
-                  onChange={(e) => setOverallBudgetInput(Number(e.target.value) || 15000)}
+                  onValueChange={setOverallBudgetInput}
                 />
               </div>
               {CATEGORIES.map((cat) => (
                 <div key={cat.key}>
                   <label className="block text-[#75675A] mb-1">{cat.label} (₹)</label>
-                  <Input
-                    type="number"
+                  <NumericInput
                     min={0}
+                    fallback={0}
+                    allowDecimal
                     value={categoryBudgetInputs[cat.key] ?? 0}
-                    onChange={(e) =>
+                    onValueChange={(val) =>
                       setCategoryBudgetInputs((prev) => ({
                         ...prev,
-                        [cat.key]: Number(e.target.value) || 0,
+                        [cat.key]: val,
                       }))
                     }
                   />
@@ -364,7 +380,11 @@ function BudgetContent() {
               <p className="type-metric text-3xl sm:text-4xl text-[#A77B55] mt-2">
                 {formatINR(budgetData.summary.total_estimated)}
               </p>
-              <p className="text-xs text-[#75675A] mt-1.5">Across 9 travel categories</p>
+              <p className="text-xs text-[#75675A] mt-1.5">
+                {budgetData.daily_average_spend
+                  ? `Daily avg ${formatINR(budgetData.daily_average_spend)}/day`
+                  : "Across 9 travel categories"}
+              </p>
             </Card>
             <Card className="p-6">
               <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#75675A]">
@@ -396,6 +416,62 @@ function BudgetContent() {
               </p>
             </Card>
           </div>
+
+          {budgetData.is_multi_destination &&
+            budgetData.per_destination_costs &&
+            budgetData.per_destination_costs.length > 0 && (
+              <Card>
+                <CardHeader className="border-b border-[#D5C5AA]/75 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <SectionLabel>Multi-Destination Expense Breakdown</SectionLabel>
+                    <h3 className="type-card-heading text-[#30251F] mt-1">
+                      Cost per Destination &amp; Inter-City Transit
+                    </h3>
+                  </div>
+                  <Badge variant="bronze" className="tabular-nums">
+                    Intercity Transit: {formatINR(budgetData.intercity_transport_total || 0)}
+                  </Badge>
+                </CardHeader>
+                <CardContent className="pt-5">
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4 tabular-nums">
+                    {budgetData.per_destination_costs.map((dc) => (
+                      <div
+                        key={`${dc.stop_index}-${dc.destination}`}
+                        className="p-4 rounded-2xl bg-[#F8F4EA] border border-[#E6DDCF] space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-editorial text-lg text-[#30251F]">
+                            {dc.destination}
+                          </span>
+                          <Badge variant="default">{dc.days}D</Badge>
+                        </div>
+                        <p className="type-metric text-2xl text-[#30251F]">
+                          {formatINR(dc.total)}
+                        </p>
+                        <div className="pt-2 border-t border-[#E6DDCF] space-y-1 text-[#75675A]">
+                          <div className="flex justify-between">
+                            <span>Stay</span>
+                            <span>{formatINR(dc.accommodation)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Food</span>
+                            <span>{formatINR(dc.food)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Local Transit</span>
+                            <span>{formatINR(dc.local_transport)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Activities</span>
+                            <span>{formatINR(dc.activities)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
 
           <div className="grid lg:grid-cols-12 gap-6 items-start">
             {/* Visual Analytics: 2 Charts */}
@@ -549,21 +625,23 @@ function BudgetContent() {
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[#75675A] mb-1">Actual Amount (₹)</label>
-                      <Input
-                        type="number"
+                      <NumericInput
                         min={0}
+                        fallback={0}
+                        allowDecimal
                         value={actualAmount}
-                        onChange={(e) => setActualAmount(Number(e.target.value) || 0)}
+                        onValueChange={setActualAmount}
                         required
                       />
                     </div>
                     <div>
                       <label className="block text-[#75675A] mb-1">Estimated (0 = auto)</label>
-                      <Input
-                        type="number"
+                      <NumericInput
                         min={0}
+                        fallback={0}
+                        allowDecimal
                         value={estimatedAmount}
-                        onChange={(e) => setEstimatedAmount(Number(e.target.value) || 0)}
+                        onValueChange={setEstimatedAmount}
                       />
                     </div>
                   </div>

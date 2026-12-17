@@ -4,7 +4,7 @@ import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight, Bus, Compass, Navigation, Utensils } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
-import { MapPinPoint, TravelMapCanvas } from "@/components/TravelMapCanvas";
+import { MapPinPoint, MultiRouteSegment, TravelMapCanvas } from "@/components/TravelMapCanvas";
 import {
   Badge,
   Card,
@@ -46,6 +46,20 @@ interface MapIntelligenceResponse {
   trip_id: number;
   origin: string;
   destination: string;
+  is_multi_destination?: boolean;
+  stops_plan?: Array<{
+    stop_index: number;
+    destination: string;
+    days: number;
+    latitude: number;
+    longitude: number;
+    top_attractions?: string[];
+  }>;
+  route_segments?: MultiRouteSegment[];
+  route_summary?: {
+    total_distance_km?: number;
+    total_travel_hours?: number;
+  };
   gateways: MapPinPoint[];
   accommodation: MapPinPoint | null;
   itinerary_pins: Array<MapPinPoint & { transport_suggestion?: string }>;
@@ -248,6 +262,18 @@ function MapContent() {
             pins={pins}
             originLabel={intel?.origin || "Hyderabad"}
             destinationLabel={intel?.destination || "Ooty"}
+            routeSegments={intel?.route_segments}
+            stopMarkers={
+              intel?.stops_plan?.map((sp, i) => ({
+                id: `stop-${sp.stop_index ?? i}`,
+                stopNumber: (sp.stop_index ?? i) + 1,
+                destination: sp.destination,
+                days: sp.days,
+                lat: sp.latitude,
+                lon: sp.longitude,
+                highlights: sp.top_attractions,
+              })) || undefined
+            }
             mapProviderNote={
               intel?.route_plan?.routing_source === "azure_maps_live"
                 ? "Azure Maps Live Routing Connected"

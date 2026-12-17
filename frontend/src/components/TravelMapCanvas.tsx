@@ -28,6 +28,31 @@ export interface MapPinPoint {
   notes?: string;
 }
 
+export interface MultiRouteSegment {
+  leg_index: number;
+  from_name: string;
+  to_name: string;
+  from_lat: number;
+  from_lon: number;
+  to_lat: number;
+  to_lon: number;
+  distance_km: number;
+  estimated_hours: number;
+  mode_label?: string;
+  is_return_leg?: boolean;
+  is_estimate?: boolean;
+}
+
+export interface MultiStopMarker {
+  id: string;
+  stopNumber: number;
+  destination: string;
+  days?: number;
+  lat: number;
+  lon: number;
+  highlights?: string[];
+}
+
 const DAY_COLORS = ["#5B6647", "#A77B55", "#8F4133", "#3C5366", "#6D546B"];
 
 function pinPalette(category: string, day?: number): { bg: string; tag: string } {
@@ -70,11 +95,15 @@ export function TravelMapCanvas({
   originLabel,
   destinationLabel,
   mapProviderNote,
+  routeSegments,
+  stopMarkers,
 }: {
   pins: MapPinPoint[];
   originLabel?: string;
   destinationLabel?: string;
   mapProviderNote?: string;
+  routeSegments?: MultiRouteSegment[];
+  stopMarkers?: MultiStopMarker[];
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(pins[0]?.id ?? null);
   const [tileOffline, setTileOffline] = useState(false);
@@ -99,9 +128,20 @@ export function TravelMapCanvas({
     () =>
       validPins
         .map((p) => `${p.id}:${p.lat.toFixed(5)},${p.lon.toFixed(5)}:${p.day ?? ""}:${p.label}`)
-        .join("|"),
-    [validPins]
+        .join("|") +
+      "||" +
+      (routeSegments || [])
+        .map((s) => `${s.leg_index}:${s.from_name}->${s.to_name}:${s.distance_km}:${s.is_return_leg ? "R" : "F"}`)
+        .join("|") +
+      "||" +
+      (stopMarkers || []).map((m) => `${m.stopNumber}:${m.destination}:${m.lat.toFixed(3)}`).join("|"),
+    [validPins, routeSegments, stopMarkers]
   );
+
+  const routeSegmentsRef = useRef<MultiRouteSegment[] | undefined>(routeSegments);
+  routeSegmentsRef.current = routeSegments;
+  const stopMarkersRef = useRef<MultiStopMarker[] | undefined>(stopMarkers);
+  stopMarkersRef.current = stopMarkers;
 
   useEffect(() => {
     if (validPins.length > 0 && (!selectedId || !validPins.some((p) => p.id === selectedId))) {
@@ -207,6 +247,82 @@ export function TravelMapCanvas({
       });
 
       const latLngs: [number, number][] = [];
+
+      // Plot Multi-Destination Circuit Segments & Numbered Stop Pins when present
+      const curSegs = routeSegmentsRef.current || [];
+      const curStops = stopMarkersRef.current || [];
+
+      if (curSegs.length > 0) {
+        curSegs.forEach((seg) => {
+          if (
+            Number.isFinite(seg.from_lat) &&
+            Number.isFinite(seg.from_lon) &&
+            Number.isFinite(seg.to_lat) &&
+            Number.isFinite(seg.to_lon)
+          ) {
+            const line = leaflet
+              .polyline(
+                [
+                  [seg.from_lat, seg.from_lon],
+                  [seg.to_lat, seg.to_lon],
+                ],
+                {
+                  color: seg.is_return_leg ? "#A77B55" : "#30251F",
+                  weight: seg.is_return_leg ? 2.6 : 3.5,
+                  opacity: seg.is_return_leg ? 0.75 : 0.9,
+                  dashArray: seg.is_return_leg ? "8 6" : undefined,
+                }
+              )
+              .addTo(map);
+            line.bindTooltip(
+              `${escapeHtml(seg.from_name)} → ${escapeHtml(seg.to_name)}: ~${seg.distance_km} km · ~${seg.estimated_hours}h (est.)`,
+              { sticky: true }
+            );
+            latLngs.push([seg.from_lat, seg.from_lon], [seg.to_lat, seg.to_lon]);
+          }
+        });
+
+        // Origin marker on circuit route
+        const firstSeg = curSegs[0];
+        if (firstSeg && Number.isFinite(firstSeg.from_lat) && Number.isFinite(firstSeg.from_lon)) {
+          const origIcon = leaflet.divIcon({
+            className: "tripmind-leaflet-pin",
+            html: `<div style="width:30px;height:30px;border-radius:9999px;background:#777A60;color:#FFFCF5;border:2px solid #FFFCF5;box-shadow:0 3px 10px rgba(48,37,31,0.3);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;font-family:system-ui,sans-serif;">Start</div>`,
+            iconSize: [30, 30],
+            iconAnchor: [15, 15],
+            popupAnchor: [0, -15],
+          });
+          leaflet
+            .marker([firstSeg.from_lat, firstSeg.from_lon], { icon: origIcon })
+            .addTo(map)
+            .bindPopup(
+              `<div style="font-family:system-ui,sans-serif;color:#30251F;"><strong>Starting Point: ${escapeHtml(firstSeg.from_name)}</strong></div>`
+            );
+        }
+      }
+
+      if (curStops.length > 0) {
+        curStops.forEach((st) => {
+          if (!Number.isFinite(st.lat) || !Number.isFinite(st.lon)) return;
+          const stopIcon = leaflet.divIcon({
+            className: "tripmind-leaflet-pin",
+            html: `<div style="width:32px;height:32px;border-radius:9999px;background:#30251F;color:#FFFCF5;border:2.5px solid #A77B55;box-shadow:0 4px 12px rgba(48,37,31,0.36);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;font-family:system-ui,sans-serif;">${st.stopNumber}</div>`,
+            iconSize: [32, 32],
+            iconAnchor: [16, 16],
+            popupAnchor: [0, -16],
+          });
+          const hlText = (st.highlights || []).slice(0, 3).map(escapeHtml).join(" · ");
+          const mk = leaflet.marker([st.lat, st.lon], { icon: stopIcon }).addTo(map);
+          mk.bindPopup(
+            `<div style="min-width:190px;font-family:system-ui,sans-serif;color:#30251F;">
+              <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.12em;color:#A77B55;font-weight:700;">Stop ${st.stopNumber}${st.days ? ` · ${st.days}D` : ""}</div>
+              <div style="font-size:14px;font-weight:700;margin:2px 0 4px;">${escapeHtml(st.destination)}</div>
+              ${hlText ? `<div style="font-size:11px;color:#5D534A;line-height:1.35;">${hlText}</div>` : ""}
+            </div>`
+          );
+          latLngs.push([st.lat, st.lon]);
+        });
+      }
 
       currentPins.forEach((p, idx) => {
         const pal = pinPalette(p.category, p.day);
@@ -334,7 +450,7 @@ export function TravelMapCanvas({
           <Badge variant="default">
             {mapProviderNote || "Interactive OpenStreetMap"}
           </Badge>
-          {validPins.length > 0 && (
+          {validPins.length > 0 && (!routeSegments || routeSegments.length === 0) && (
             <button
               type="button"
               onClick={handleFitBounds}
@@ -342,6 +458,16 @@ export function TravelMapCanvas({
             >
               <LocateFixed className="h-3 w-3 text-[#A77B55]" />
               Fit All
+            </button>
+          )}
+          {((routeSegments && routeSegments.length > 0) || (stopMarkers && stopMarkers.length > 0)) && (
+            <button
+              type="button"
+              onClick={handleFitBounds}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#D5C5AA] bg-[#FFFCF5] text-[#30251F] hover:bg-[#F1EBDD] transition-colors"
+            >
+              <LocateFixed className="h-3 w-3 text-[#A77B55]" />
+              Fit Route
             </button>
           )}
         </div>
@@ -355,7 +481,7 @@ export function TravelMapCanvas({
           className="w-full h-[360px] z-0"
         />
 
-        {validPins.length === 0 && (
+        {validPins.length === 0 && (!routeSegments || routeSegments.length === 0) && (
           <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#F8F4EA]/90 text-center px-6">
             <MapPin className="h-6 w-6 text-[#A77B55] mb-2" />
             <p className="text-sm font-medium text-[#30251F]">No geolocated pins for this filter</p>
@@ -390,6 +516,32 @@ export function TravelMapCanvas({
           <span className="text-[#75675A]">Click any marker or stop chip to fly &amp; inspect</span>
         </div>
       </div>
+
+      {/* Multi-Destination Route Leg Breakdown Strip */}
+      {routeSegments && routeSegments.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {routeSegments.map((seg) => (
+            <div
+              key={`${seg.leg_index}-${seg.from_name}-${seg.to_name}`}
+              className={`px-3 py-1.5 rounded-xl border text-[11px] flex items-center gap-1.5 tabular-nums ${
+                seg.is_return_leg
+                  ? "bg-[#F1EBDD]/75 border-[#D5C5AA] text-[#75675A]"
+                  : "bg-[#FFFCF5] border-[#D5C5AA] text-[#30251F]"
+              }`}
+            >
+              <span className="font-semibold text-[#A77B55]">
+                {seg.is_return_leg ? "Return" : `Leg ${seg.leg_index + 1}`}:
+              </span>
+              <span>
+                {seg.from_name} → {seg.to_name}
+              </span>
+              <span className="text-[#75675A]">
+                · ~{seg.distance_km} km · ~{seg.estimated_hours}h est.
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Quick Stop Jump Strip */}
       {validPins.length > 0 && (

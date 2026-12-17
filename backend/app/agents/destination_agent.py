@@ -104,6 +104,33 @@ DESTINATION_INTEL_META: dict[str, dict[str, Any]] = {
             "Autos and ferries to Paradise Beach & Auroville",
         ],
     },
+    "gokarna": {
+        "recommended_days": "2–3 days",
+        "family_friendly": True,
+        "peak_months": {10, 11, 12, 1, 2, 3},
+        "local_transportation": [
+            "Auto-rickshaws & rented scooters between Car Street and Kudle/Om coves",
+            "Short headland walking trails & seasonal harbour boats",
+        ],
+    },
+    "dandeli": {
+        "recommended_days": "2–3 days",
+        "family_friendly": True,
+        "peak_months": {10, 11, 12, 1, 2, 3, 4, 5},
+        "local_transportation": [
+            "Safari jeeps & local cabs linking Ganeshgudi rapids, Supa Dam & Syntheri Rocks",
+            "Intercity buses/cabs to Alnavar Jn (LWR) and Hubballi Jn (UBL)",
+        ],
+    },
+    "murudeshwar": {
+        "recommended_days": "1–2 days",
+        "family_friendly": True,
+        "peak_months": {10, 11, 12, 1, 2, 3, 4, 5},
+        "local_transportation": [
+            "Short auto hops from Murdeshwar station (MRDW) to the sea peninsula",
+            "Chartered boats from beach jetty to Netrani Island reefs",
+        ],
+    },
 }
 
 
@@ -138,7 +165,7 @@ class DestinationAgent:
                 .first()
             )
         if dest is None or force_refresh:
-            return destination_research_service.research_destination(
+            research_out = destination_research_service.research_destination(
                 db=db,
                 destination_name=destination_name,
                 interests=interests,
@@ -152,6 +179,15 @@ class DestinationAgent:
                 seeded_destination=dest,
                 force_refresh=force_refresh,
             )
+            if not research_out.get("spots_ranked"):
+                fallback = self._generic_destination(destination_name)
+                research_out["spots_ranked"] = fallback["spots_ranked"]
+                research_out["attractions_ranked"] = fallback["spots_ranked"]
+                if not research_out.get("restaurants"):
+                    research_out["restaurants"] = fallback["restaurants"]
+                if not research_out.get("accommodation_suggestions"):
+                    research_out["accommodation_suggestions"] = fallback["accommodation_suggestions"]
+            return research_out
 
         now_iso = datetime.now(timezone.utc).isoformat()
         attractions = list(dest.attractions or [])

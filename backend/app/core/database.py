@@ -65,6 +65,11 @@ def run_schema_migrations() -> None:
         ("trips", "recommendations_snapshot", "JSON"),
         ("trips", "destination_research", "JSON"),
         ("trips", "coverage_report", "JSON"),
+        ("trips", "is_multi_destination", "BOOLEAN DEFAULT 0"),
+        ("trips", "return_to_origin", "BOOLEAN DEFAULT 1"),
+        ("trips", "stops_plan", "JSON"),
+        ("trips", "route_segments", "JSON"),
+        ("trips", "route_summary", "JSON"),
         ("travel_feedback", "selected_journey_id", "INTEGER"),
         ("travel_feedback", "transport_satisfactory", "BOOLEAN"),
         ("travel_feedback", "duration_acceptable", "BOOLEAN"),
@@ -79,6 +84,7 @@ def run_schema_migrations() -> None:
         ("memory_records", "hindsight_document_id", "VARCHAR(120)"),
         ("memory_records", "is_dismissed", "BOOLEAN DEFAULT 0"),
         ("memory_records", "corrected_value", "TEXT"),
+        ("itinerary_items", "destination_name", "VARCHAR(150) DEFAULT ''"),
         ("itinerary_items", "duration_mins", "INTEGER DEFAULT 90"),
         ("itinerary_items", "transport_suggestion", "VARCHAR(160) DEFAULT 'Local taxi / auto'"),
         ("itinerary_items", "info_url", "VARCHAR(500)"),
@@ -160,7 +166,22 @@ def run_schema_migrations() -> None:
                 except Exception as exc:
                     logger.warning("Could not make travel_feedback.trip_id nullable: %s", exc)
 
-        # Backfill NULL defaults on newly added travel_profiles columns
+        # Backfill NULL defaults on newly added travel_profiles & trips columns
+        if "trips" in existing_tables:
+            for col_name, sql_default in (
+                ("is_multi_destination", "0"),
+                ("return_to_origin", "1"),
+                ("stops_plan", "'[]'"),
+                ("route_segments", "'[]'"),
+                ("route_summary", "'{}'"),
+            ):
+                try:
+                    conn.execute(
+                        text(f"UPDATE trips SET {col_name} = {sql_default} WHERE {col_name} IS NULL")
+                    )
+                except Exception:
+                    pass
+
         if "travel_profiles" in existing_tables:
             for col_name, sql_default in (
                 ("preferred_flight_cabin", "'economy'"),

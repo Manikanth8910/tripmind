@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -6,17 +7,21 @@ from app.agents.budget_agent import budget_agent
 from app.agents.disruption_agent import disruption_agent
 from app.agents.orchestrator import orchestrator
 from app.agents.reality_checker import reality_checker
-from app.api.deps import get_current_user, get_owned_trip
+from app.api.deps import get_current_user, get_optional_current_user, get_owned_trip
 from app.core.database import get_db
 from app.models.db_models import Disruption, Expense, ItineraryItem, TravelFeedback, Trip, User
 from app.schemas.schemas import (
     FeedbackCreateRequest,
+    MultiDestRoutePreviewRequest,
     TripCreateRequest,
+    TripSegmentRegenerateRequest,
+    TripStopsUpdateRequest,
     TripUpdateRequest,
     WhatIfRequest,
 )
 from app.services.hindsight_service import hindsight_service
 from app.services.itinerary_coverage_service import itinerary_coverage_service
+from app.services.multi_destination_service import multi_destination_service
 from app.services.persistence_service import persistence_service
 from app.services.weather_service import get_weather_for_location
 
@@ -29,6 +34,7 @@ def _serialize_item(item: ItineraryItem) -> dict:
         "trip_id": item.trip_id,
         "day_number": item.day_number,
         "order_index": item.order_index,
+        "destination_name": getattr(item, "destination_name", "") or (getattr(item, "source_meta", None) or {}).get("destination_name", ""),
         "title": item.title,
         "category": item.category,
         "location_name": item.location_name,
@@ -81,11 +87,38 @@ def _serialize_trip(trip: Trip, include_items: bool = True) -> dict:
         "recommendations_snapshot": trip.recommendations_snapshot or {},
         "destination_research": getattr(trip, "destination_research", None) or {},
         "coverage_report": getattr(trip, "coverage_report", None) or {},
+        "is_multi_destination": bool(getattr(trip, "is_multi_destination", False)),
+        "return_to_origin": bool(True if getattr(trip, "return_to_origin", None) is None else trip.return_to_origin),
+        "stops_plan": getattr(trip, "stops_plan", None) or [],
+        "route_segments": getattr(trip, "route_segments", None) or [],
+        "route_summary": getattr(trip, "route_summary", None) or {},
         "created_at": trip.created_at.isoformat() if trip.created_at else None,
     }
     if include_items:
         data["itinerary_items"] = [_serialize_item(i) for i in trip.itinerary_items]
     return data
+
+
+@router.post("/api/trips/route-preview")
+def preview_multi_destination_route(
+    payload: MultiDestRoutePreviewRequest,
+    current_user: User | None = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
+    merged_interests = payload.interests or (
+        list((current_user.profile.interests if current_user and current_user.profile else []) or [])
+    )
+    return multi_destination_service.build_route_preview(
+        db=db,
+        origin=payload.origin,
+        stops=[s.model_dump() for s in payload.stops],
+        return_to_origin=payload.return_to_origin,
+        travellers_count=payload.travellers_count,
+        budget_per_person=payload.budget_per_person,
+        start_date=payload.start_date,
+        accommodation_preference=payload.accommodation_preference,
+        interests=merged_interests,
+    )
 
 
 @router.post("/api/trips", status_code=status.HTTP_201_CREATED)
@@ -124,16 +157,21 @@ def create_trip(
         use_hindsight=payload.use_hindsight,
         selected_transport_option=selected_transport_opt,
         selected_accommodation_option=payload.selected_accommodation_option,
+        destinations=[s.model_dump() for s in payload.destinations] if payload.destinations else None,
+        return_to_origin=payload.return_to_origin,
     )
+
+    effective_days = int(plan.get("days") or payload.days)
+    effective_destination = str(plan.get("destination") or payload.destination).strip()
 
     trip = Trip(
         user_id=current_user.id,
         title=payload.title or plan["title"],
         origin=payload.origin.strip(),
-        destination=payload.destination.strip(),
+        destination=effective_destination,
         start_date=payload.start_date,
         end_date=plan["end_date"],
-        days=payload.days,
+        days=effective_days,
         travellers_count=payload.travellers_count,
         budget_per_person=payload.budget_per_person,
         total_budget=plan["total_budget"],
@@ -156,6 +194,11 @@ def create_trip(
         recommendations_snapshot=payload.recommendations_snapshot or {},
         destination_research=plan.get("destination_research") or {},
         coverage_report=plan.get("coverage_report") or {},
+        is_multi_destination=bool(plan.get("is_multi_destination", False)),
+        return_to_origin=bool(plan.get("return_to_origin", payload.return_to_origin)),
+        stops_plan=plan.get("stops_plan") or [],
+        route_segments=plan.get("route_segments") or [],
+        route_summary=plan.get("route_summary") or {},
     )
     db.add(trip)
     db.flush()
@@ -164,7 +207,7 @@ def create_trip(
         selected_journey.trip_id = trip.id
 
     for idx, item_data in enumerate(plan["itinerary_items"]):
-        db.add(_build_itinerary_item(trip.id, item_data, idx))
+        db.add(_build_itinerary_item(trip.id, item_data, idx, default_destination=effective_destination))
 
     db.commit()
     db.refresh(trip)
@@ -205,11 +248,36 @@ def _has_legacy_generic_items(trip: Trip) -> bool:
     )
 
 
-def _build_itinerary_item(trip_id: int, item_data: dict[str, Any], idx: int) -> ItineraryItem:
+def _has_legacy_rail_placeholder(trip: Trip) -> bool:
+    for snap in (
+        getattr(trip, "selected_journey_snapshot", None) or {},
+        getattr(trip, "recommended_transport", None) or {},
+    ):
+        tname = str(snap.get("train_name") or snap.get("carrier_name") or snap.get("name") or "")
+        tnum = str(snap.get("train_number") or snap.get("identifier") or "")
+        dest_low = (trip.destination or "").lower()
+        if "economy connector" in tname.lower():
+            return True
+        if tnum == "17405" and "araku" in dest_low:
+            return True
+        if tnum == "12791" and not any(k in dest_low for k in ("varanasi", "danapur", "patna")):
+            return True
+    return False
+
+
+def _build_itinerary_item(
+    trip_id: int, item_data: dict[str, Any], idx: int, default_destination: str = ""
+) -> ItineraryItem:
+    resolved_dest = (
+        item_data.get("destination_name")
+        or (item_data.get("source_meta") or {}).get("destination_name")
+        or default_destination
+    )
     return ItineraryItem(
         trip_id=trip_id,
         day_number=item_data["day_number"],
         order_index=item_data.get("order_index", idx),
+        destination_name=resolved_dest,
         title=item_data["title"],
         category=item_data.get("category", "attraction"),
         location_name=item_data.get("location_name", ""),
@@ -238,12 +306,17 @@ def _sync_or_upgrade_trip_research(
     from app.agents.destination_agent import destination_agent
     from app.agents.memory_agent import memory_agent
 
+    if getattr(trip, "is_multi_destination", False) and not force_refresh:
+        return
+
     mem_ctx = memory_agent.recall_for_planning(
         db=db, user_id=user_id, origin=trip.origin, destination=trip.destination
     )
     has_legacy = _has_legacy_generic_items(trip)
+    has_legacy_rail = _has_legacy_rail_placeholder(trip)
+    needs_replan = has_legacy or has_legacy_rail
 
-    if force_refresh or not has_legacy:
+    if force_refresh or not needs_replan:
         dest_data = destination_agent.resolve_destination(
             db=db,
             destination_name=trip.destination,
@@ -256,11 +329,15 @@ def _sync_or_upgrade_trip_research(
             force_refresh=force_refresh,
         )
 
-    if has_legacy:
+    if needs_replan:
         selected_transport = (
-            trip.selected_journey_snapshot
-            if getattr(trip, "selected_journey_snapshot", None)
-            else (trip.recommended_transport if getattr(trip, "recommended_transport", None) else None)
+            None
+            if has_legacy_rail
+            else (
+                trip.selected_journey_snapshot
+                if getattr(trip, "selected_journey_snapshot", None)
+                else (trip.recommended_transport if getattr(trip, "recommended_transport", None) else None)
+            )
         )
         selected_accommodation = (
             trip.recommended_accommodation
@@ -292,6 +369,9 @@ def _sync_or_upgrade_trip_research(
             selected_transport_option=selected_transport,
             selected_accommodation_option=selected_accommodation,
         )
+        if has_legacy_rail:
+            trip.recommended_transport = plan["recommended_transport"]
+            trip.selected_journey_snapshot = {}
         trip.plan_variants = plan["plan_variants"]
         trip.recommended_accommodation = plan["recommended_accommodation"]
         trip.budget_breakdown = plan["budget_breakdown"]
@@ -350,8 +430,9 @@ def get_trip(
 ):
     trip = get_owned_trip(db, trip_id, current_user.id)
     has_legacy = _has_legacy_generic_items(trip)
+    has_legacy_rail = _has_legacy_rail_placeholder(trip)
     has_research = bool(getattr(trip, "destination_research", None))
-    if has_legacy or not has_research:
+    if has_legacy or has_legacy_rail or not has_research:
         try:
             _sync_or_upgrade_trip_research(db, trip, current_user.id, force_refresh=False)
         except Exception as exc:
@@ -404,32 +485,27 @@ def _apply_tier_variant(db: Session, trip: Trip, tier: str) -> None:
     trip.budget_breakdown = variant.get("budget_breakdown", {})
     trip.reality_check = variant.get("reality_check", {})
 
+    if getattr(trip, "is_multi_destination", False) and isinstance(trip.route_summary, dict):
+        rs = dict(trip.route_summary or {})
+        bb = variant.get("budget_breakdown", {}) or {}
+        if bb.get("per_destination_costs"):
+            rs["per_destination_costs"] = bb["per_destination_costs"]
+            rs["intercity_transport_total"] = bb.get("intercity_transport_total", rs.get("intercity_transport_total", 0))
+            trip.route_summary = rs
+            per_dest_map = {c.get("stop_index"): c for c in bb["per_destination_costs"]}
+            updated_stops = []
+            for s in list(trip.stops_plan or []):
+                copy_s = dict(s)
+                if s.get("stop_index") in per_dest_map:
+                    c_entry = per_dest_map[s["stop_index"]]
+                    copy_s["estimated_cost_breakdown"] = c_entry
+                updated_stops.append(copy_s)
+            trip.stops_plan = updated_stops
+
     # Replace itinerary items with the selected tier's schedule
     db.query(ItineraryItem).filter(ItineraryItem.trip_id == trip.id).delete()
     for idx, item_data in enumerate(variant.get("itinerary_items", [])):
-        db.add(
-            ItineraryItem(
-                trip_id=trip.id,
-                day_number=item_data["day_number"],
-                order_index=item_data.get("order_index", idx),
-                title=item_data["title"],
-                category=item_data.get("category", "attraction"),
-                location_name=item_data.get("location_name", ""),
-                latitude=item_data.get("latitude"),
-                longitude=item_data.get("longitude"),
-                start_time=item_data.get("start_time", "09:00"),
-                end_time=item_data.get("end_time", "11:00"),
-                opening_hours=item_data.get("opening_hours", "08:00-18:00"),
-                duration_mins=item_data.get("duration_mins", 90),
-                distance_from_prev_km=item_data.get("distance_from_prev_km", 0.0),
-                travel_duration_mins=item_data.get("travel_duration_mins", 15),
-                transport_suggestion=item_data.get("transport_suggestion", "Local taxi / auto"),
-                estimated_cost=item_data.get("estimated_cost", 0.0),
-                info_url=item_data.get("info_url"),
-                notes=item_data.get("notes", ""),
-                source_meta=item_data.get("source_meta") or {},
-            )
-        )
+        db.add(_build_itinerary_item(trip.id, item_data, idx, default_destination=trip.destination))
     if getattr(trip, "destination_research", None):
         trip.coverage_report = itinerary_coverage_service.evaluate_coverage(
             research_payload=trip.destination_research,
@@ -746,3 +822,140 @@ def learn_from_trip_outcome(
         "retained_memory": retained,
         "reflection_synthesis": reflection.get("synthesis"),
     }
+
+
+@router.put("/api/trips/{trip_id}/stops")
+def update_trip_stops(
+    trip_id: int,
+    payload: TripStopsUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    trip = get_owned_trip(db, trip_id, current_user.id)
+    stops_input = [s.model_dump() for s in payload.stops]
+    eff_origin = (payload.origin or trip.origin).strip()
+
+    if len(stops_input) == 1:
+        single = stops_input[0]
+        plan = orchestrator.plan_trip(
+            db=db,
+            user_id=current_user.id,
+            origin=eff_origin,
+            destination=single["destination"],
+            start_date=trip.start_date,
+            days=single["days"],
+            travellers_count=trip.travellers_count,
+            budget_per_person=trip.budget_per_person,
+            total_budget=trip.total_budget,
+            transportation_preference=trip.transportation_preference,
+            accommodation_preference=single.get("stay_preference") or trip.accommodation_preference,
+            interests=list(trip.interests or []),
+            travel_pace=trip.travel_pace,
+            selected_tier=trip.selected_tier or "balanced",
+            use_hindsight=True,
+            selected_transport_option=getattr(trip, "selected_journey_snapshot", None) or None,
+        )
+        trip.origin = eff_origin
+        trip.destination = single["destination"].strip()
+        trip.days = single["days"]
+        trip.end_date = plan["end_date"]
+        trip.title = f"{eff_origin.title()} to {trip.destination.title()} ({trip.days}D)"
+        trip.is_multi_destination = False
+        trip.return_to_origin = payload.return_to_origin
+        trip.stops_plan = []
+        trip.route_segments = []
+        trip.route_summary = {}
+    else:
+        plan = multi_destination_service.sync_updated_stops_for_trip(
+            db=db,
+            trip=trip,
+            new_origin=eff_origin,
+            new_stops=stops_input,
+            return_to_origin=payload.return_to_origin,
+            preserve_unaffected_stops=payload.preserve_unaffected_stops,
+        )
+        trip.origin = eff_origin
+        trip.destination = plan["destination"]
+        trip.days = plan["days"]
+        trip.end_date = plan["end_date"]
+        trip.title = plan["title"]
+        trip.is_multi_destination = True
+        trip.return_to_origin = payload.return_to_origin
+        trip.stops_plan = plan["stops_plan"]
+        trip.route_segments = plan["route_segments"]
+        trip.route_summary = plan["route_summary"]
+
+    trip.plan_variants = plan["plan_variants"]
+    trip.recommended_transport = plan["recommended_transport"]
+    trip.recommended_accommodation = plan["recommended_accommodation"]
+    trip.budget_breakdown = plan["budget_breakdown"]
+    trip.reality_check = plan["reality_check"]
+    trip.destination_research = plan.get("destination_research") or {}
+    trip.coverage_report = plan.get("coverage_report") or {}
+
+    trip.itinerary_items.clear()
+    db.flush()
+    for idx, item_data in enumerate(plan["itinerary_items"]):
+        db.add(_build_itinerary_item(trip.id, item_data, idx, default_destination=trip.destination))
+
+    db.commit()
+    db.refresh(trip)
+    return _serialize_trip(trip)
+
+
+@router.post("/api/trips/{trip_id}/regenerate-segment")
+def regenerate_trip_stop_segment(
+    trip_id: int,
+    payload: TripSegmentRegenerateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    trip = get_owned_trip(db, trip_id, current_user.id)
+    stops_plan = list(getattr(trip, "stops_plan", None) or [])
+    if not stops_plan:
+        raise HTTPException(status_code=400, detail="This trip has no multi-destination segments; use per-day regeneration instead.")
+
+    target_idx = payload.stop_index
+    if target_idx is None and payload.destination:
+        d_q = payload.destination.strip().lower()
+        target_idx = next(
+            (idx for idx, s in enumerate(stops_plan) if str(s.get("destination", "")).lower() == d_q),
+            None,
+        )
+    if target_idx is None or target_idx < 0 or target_idx >= len(stops_plan):
+        raise HTTPException(status_code=404, detail="Target destination stop segment not found.")
+
+    stops_input = [
+        {
+            "destination": s["destination"],
+            "days": int(s["days"]),
+            "stay_preference": s.get("stay_preference") or trip.accommodation_preference,
+            "notes": s.get("notes") or "",
+        }
+        for s in stops_plan
+    ]
+    plan = multi_destination_service.sync_updated_stops_for_trip(
+        db=db,
+        trip=trip,
+        new_origin=trip.origin,
+        new_stops=stops_input,
+        return_to_origin=bool(True if getattr(trip, "return_to_origin", None) is None else trip.return_to_origin),
+        preserve_unaffected_stops=True,
+        force_regen_stop_index=target_idx,
+    )
+    trip.stops_plan = plan["stops_plan"]
+    trip.route_segments = plan["route_segments"]
+    trip.route_summary = plan["route_summary"]
+    trip.plan_variants = plan["plan_variants"]
+    trip.budget_breakdown = plan["budget_breakdown"]
+    trip.reality_check = plan["reality_check"]
+    trip.coverage_report = plan.get("coverage_report") or {}
+
+    trip.itinerary_items.clear()
+    db.flush()
+    for idx, item_data in enumerate(plan["itinerary_items"]):
+        db.add(_build_itinerary_item(trip.id, item_data, idx, default_destination=trip.destination))
+
+    db.commit()
+    db.refresh(trip)
+    return _serialize_trip(trip)

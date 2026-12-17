@@ -150,12 +150,17 @@ class RealityCheckerAgent:
                                 f"Shift '{title}' start time on Day {day} after {prev_item.get('end_time')} plus transit buffer."
                             )
                         else:
-                            # Compute actual transit time needed
+                            # Compute actual transit time needed (skip intra-day hop check when item itself is an inter-city transit leg)
+                            is_intercity_leg = bool(
+                                item.get("category") == "transit"
+                                or (item.get("source_meta") or {}).get("is_intercity_leg")
+                                or str(item.get("title", "")).startswith(("Travel from", "Inter-City Transfer"))
+                            )
                             lat1 = prev_item.get("latitude")
                             lon1 = prev_item.get("longitude")
                             lat2 = item.get("latitude")
                             lon2 = item.get("longitude")
-                            if None not in (lat1, lon1, lat2, lon2):
+                            if not is_intercity_leg and None not in (lat1, lon1, lat2, lon2):
                                 dist_km = haversine_km(float(lat1), float(lon1), float(lat2), float(lon2))
                                 needed_mins = estimate_travel_minutes(dist_km)
                                 if dist_km > 35:

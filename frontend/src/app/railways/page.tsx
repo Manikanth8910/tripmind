@@ -19,6 +19,7 @@ import {
   Card,
   CardContent,
   Input,
+  NumericInput,
   SectionLabel,
   Select,
   StatusNotice,
@@ -60,6 +61,23 @@ interface RailJourney {
   highlights: string[];
   data_source: string;
   verification_status: string;
+  direct_rail_available?: boolean;
+  rail_connectivity_note?: string;
+  nearest_railhead?: string;
+  legs?: Array<{
+    leg_number?: number;
+    mode?: string;
+    train_number: string;
+    train_name: string;
+    from_station: string;
+    from_code?: string;
+    to_station: string;
+    to_code?: string;
+    departure_time: string;
+    arrival_time: string;
+    duration_label?: string;
+    layover_note?: string;
+  }>;
   is_live?: boolean;
   is_bookable?: boolean;
   last_updated?: string;
@@ -88,6 +106,9 @@ export default function RailwaysPage() {
     data_source?: string;
     last_updated?: string;
     travel_weekday?: string;
+    direct_rail_available?: boolean;
+    rail_connectivity_note?: string;
+    nearest_railhead?: string;
   } | null>(null);
   const [journeys, setJourneys] = useState<RailJourney[]>([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
@@ -108,6 +129,9 @@ export default function RailwaysPage() {
         data_source?: string;
         last_updated?: string;
         travel_weekday?: string;
+        direct_rail_available?: boolean;
+        rail_connectivity_note?: string;
+        nearest_railhead?: string;
         journeys: RailJourney[];
       }>(`/api/railways/search?${params.toString()}`, {
         method: "POST",
@@ -131,6 +155,9 @@ export default function RailwaysPage() {
         data_source: res.data_source,
         last_updated: res.last_updated,
         travel_weekday: res.travel_weekday,
+        direct_rail_available: res.direct_rail_available,
+        rail_connectivity_note: res.rail_connectivity_note,
+        nearest_railhead: res.nearest_railhead,
       });
       setCompareIds(res.journeys.slice(0, 2).map((j) => j.id));
     } catch (err) {
@@ -235,12 +262,12 @@ export default function RailwaysPage() {
                 <label className="block text-xs font-medium text-[#75675A] mb-1">
                   Passengers
                 </label>
-                <Input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={20}
+                  fallback={1}
                   value={travellers}
-                  onChange={(e) => setTravellers(Number(e.target.value) || 1)}
+                  onValueChange={setTravellers}
                 />
               </div>
             </div>
@@ -359,6 +386,14 @@ export default function RailwaysPage() {
         {error && <StatusNotice type="error" message={error} />}
         {toast && <StatusNotice type="success" message={toast} />}
 
+        {searchMeta && searchMeta.direct_rail_available === false && searchMeta.rail_connectivity_note && (
+          <StatusNotice
+            type="warning"
+            title={`No Direct Train — Multi-Leg / Railhead Connection${searchMeta.nearest_railhead ? ` (${searchMeta.nearest_railhead})` : ""}`}
+            message={searchMeta.rail_connectivity_note}
+          />
+        )}
+
         {searchMeta && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#75675A] px-1">
             <span>
@@ -438,6 +473,29 @@ export default function RailwaysPage() {
                         </Badge>
                       ))}
                     </div>
+                    {j.legs && j.legs.length > 0 && (
+                      <div className="mt-2.5 pt-2.5 border-t border-[#E6DDCF]/80 space-y-1.5 text-[11px]">
+                        {j.legs.map((lg, idx) => (
+                          <div
+                            key={`${j.id}-leg-${idx}`}
+                            className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[#30251F]"
+                          >
+                            <span className="font-semibold text-[#A77B55]">
+                              Leg {lg.leg_number ?? idx + 1}:
+                            </span>
+                            <span className="font-medium">
+                              {lg.mode === "road"
+                                ? lg.train_name
+                                : `${formatServiceCode(lg.train_number, "train")} · ${lg.train_name}`}
+                            </span>
+                            <span className="text-[#75675A] tabular-nums">
+                              ({lg.from_code || lg.from_station} → {lg.to_code || lg.to_station} ·{" "}
+                              {formatScheduleRange(lg.departure_time, lg.arrival_time)})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 sm:flex sm:items-center gap-6 text-sm tabular-nums">

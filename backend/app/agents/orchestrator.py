@@ -14,6 +14,7 @@ from app.agents.reality_checker import reality_checker
 from app.agents.recovery_agent import recovery_agent
 from app.services.itinerary_coverage_service import itinerary_coverage_service
 from app.services.llm_service import llm_service
+from app.services.multi_destination_service import multi_destination_service
 
 
 class TripMindOrchestrator:
@@ -40,15 +41,25 @@ class TripMindOrchestrator:
         use_hindsight: bool = True,
         selected_transport_option: Optional[dict[str, Any]] = None,
         selected_accommodation_option: Optional[dict[str, Any]] = None,
+        destinations: Optional[list[dict[str, Any]]] = None,
+        return_to_origin: bool = True,
     ) -> dict[str, Any]:
         computed_total_budget = round(
             total_budget if total_budget is not None else budget_per_person * travellers_count, 2
+        )
+        effective_stops = [
+            s for s in (destinations or []) if str(s.get("destination") or "").strip()
+        ]
+        recall_dest_label = (
+            ", ".join(s["destination"] for s in effective_stops)
+            if effective_stops
+            else destination
         )
 
         # 1. Hindsight Memory Agent: RECALL relevant memories before planning
         if use_hindsight:
             memory_ctx = memory_agent.recall_for_planning(
-                db=db, user_id=user_id, origin=origin, destination=destination
+                db=db, user_id=user_id, origin=origin, destination=recall_dest_label
             )
         else:
             memory_ctx = {
@@ -59,6 +70,58 @@ class TripMindOrchestrator:
 
         signals = memory_ctx["signals"]
         recalled_memories = memory_ctx["memories"]
+
+        if len(effective_stops) >= 2:
+            multi_plan = multi_destination_service.plan_multi_destination_trip(
+                db=db,
+                origin=origin,
+                stops=effective_stops,
+                return_to_origin=return_to_origin,
+                start_date=start_date,
+                travellers_count=travellers_count,
+                budget_per_person=budget_per_person,
+                total_budget=computed_total_budget,
+                transportation_preference=transportation_preference,
+                accommodation_preference=accommodation_preference,
+                interests=interests,
+                travel_pace=travel_pace,
+                selected_tier=selected_tier,
+                memory_signals=signals,
+                recalled_memories=recalled_memories,
+                selected_transport_option=selected_transport_option,
+            )
+            try:
+                dt = datetime.strptime(start_date, "%Y-%m-%d")
+                end_date = (dt + timedelta(days=max(0, multi_plan["days"] - 1))).strftime("%Y-%m-%d")
+            except Exception:
+                end_date = start_date
+            active_v = multi_plan["plan_variants"].get(selected_tier, multi_plan["plan_variants"]["balanced"])
+            mem_inf = self._explain_memory_influence(
+                recalled_memories=recalled_memories,
+                signals=signals,
+                active_plan=active_v,
+            )
+            circuit_desc = " → ".join(s["destination"] for s in multi_plan["stops_plan"])
+            fallback_summary = (
+                f"{active_v['label']} for {travellers_count} travellers across {circuit_desc} "
+                f"({multi_plan['days']} days, {multi_plan['route_summary']['total_distance_km']} km total route) "
+                f"at ₹{int(multi_plan['budget_breakdown']['total_estimated']):,} total estimated spend."
+            )
+            reasoning_summary, llm_mode = llm_service.generate_text(
+                system_prompt="You are TripMind's Lead Travel Architect. Summarize this multi-destination circuit in 2 concise sentences.",
+                user_prompt=fallback_summary,
+                fallback_text=fallback_summary,
+            )
+            multi_plan["end_date"] = end_date
+            multi_plan["memory_influence"] = mem_inf
+            multi_plan["hindsight_mode"] = memory_ctx["source_mode"]
+            multi_plan["llm_mode"] = llm_mode
+            multi_plan["reasoning_summary"] = reasoning_summary
+            return multi_plan
+
+        if len(effective_stops) == 1:
+            destination = str(effective_stops[0]["destination"]).strip()
+            days = max(1, int(effective_stops[0].get("days") or days))
 
         # 2. Destination Agent (Full multi-source research + review & ranking pipeline)
         dest_data = destination_agent.resolve_destination(

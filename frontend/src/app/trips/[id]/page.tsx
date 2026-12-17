@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
@@ -45,7 +45,12 @@ import {
   Calendar as CalendarIcon,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
-import { MapPinPoint, TravelMapCanvas } from "@/components/TravelMapCanvas";
+import {
+  MapPinPoint,
+  MultiRouteSegment,
+  TravelMapCanvas,
+} from "@/components/TravelMapCanvas";
+import { TripStopPlan, TripStopsManager } from "@/components/TripStopsManager";
 import {
   Badge,
   Button,
@@ -54,6 +59,7 @@ import {
   CardHeader,
   EditorialImage,
   Input,
+  NumericInput,
   SectionLabel,
   Select,
   StatusNotice,
@@ -79,6 +85,7 @@ interface ItineraryItem {
   id: number;
   day_number: number;
   order_index: number;
+  destination_name?: string;
   title: string;
   category: string;
   location_name: string;
@@ -184,6 +191,23 @@ interface TripDetail {
     is_bookable?: boolean;
     booking_url?: string | null;
     data_source?: string;
+    via?: string;
+    direct_rail_available?: boolean;
+    rail_connectivity_note?: string;
+    legs?: Array<{
+      leg_number?: number;
+      mode?: string;
+      train_number: string;
+      train_name: string;
+      from_station: string;
+      from_code?: string;
+      to_station: string;
+      to_code?: string;
+      departure_time: string;
+      arrival_time: string;
+      duration_label?: string;
+      layover_note?: string;
+    }>;
   };
   selected_journey_snapshot?: {
     mode?: string;
@@ -208,6 +232,23 @@ interface TripDetail {
     is_bookable?: boolean;
     booking_url?: string | null;
     data_source?: string;
+    via?: string;
+    direct_rail_available?: boolean;
+    rail_connectivity_note?: string;
+    legs?: Array<{
+      leg_number?: number;
+      mode?: string;
+      train_number: string;
+      train_name: string;
+      from_station: string;
+      from_code?: string;
+      to_station: string;
+      to_code?: string;
+      departure_time: string;
+      arrival_time: string;
+      duration_label?: string;
+      layover_note?: string;
+    }>;
   };
   recommended_accommodation: {
     name?: string;
@@ -219,9 +260,40 @@ interface TripDetail {
   };
   budget_breakdown: {
     total_estimated?: number;
+    per_person_estimated?: number;
+    daily_average_spend?: number;
+    intercity_transport_total?: number;
     remaining_budget?: number;
     categories?: Record<string, number>;
+    per_destination_costs?: Array<{
+      stop_index: number;
+      destination: string;
+      days: number;
+      accommodation: number;
+      food: number;
+      local_transport: number;
+      activities: number;
+      total: number;
+    }>;
     local_transport_note?: string;
+  };
+  is_multi_destination?: boolean;
+  return_to_origin?: boolean;
+  stops_plan?: TripStopPlan[];
+  route_segments?: MultiRouteSegment[];
+  route_summary?: {
+    total_distance_km?: number;
+    total_travel_hours?: number;
+    suggested_optimized_order?: string[];
+    optimization_saves_km?: number;
+    is_already_optimal?: boolean;
+    intercity_transport_total?: number;
+    per_destination_costs?: Array<{
+      stop_index: number;
+      destination: string;
+      days: number;
+      total: number;
+    }>;
   };
   reality_check: {
     overall_score: number;
@@ -282,6 +354,7 @@ interface TripDetail {
 
 export default function TripDetailsPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const tripId = params.id;
 
   const [trip, setTrip] = useState<TripDetail | null>(null);
@@ -920,7 +993,11 @@ export default function TripDetailsPage() {
           <section className="relative rounded-3xl overflow-hidden border border-[#E6DDCF] shadow-[0_12px_36px_rgba(48,37,31,0.08)]">
             <div className="h-64 sm:h-80 relative">
               <EditorialImage
-                src={getDestinationImage(trip.destination)}
+                src={getDestinationImage(
+                  trip.is_multi_destination && trip.stops_plan?.length
+                    ? trip.stops_plan[0].destination
+                    : trip.destination
+                )}
                 alt={trip.destination}
                 className="h-full w-full object-cover"
               />
@@ -1023,6 +1100,32 @@ export default function TripDetailsPage() {
             </a>
           </div>
 
+          {/* Multi-Destination Circuit Editor, Reordering & Segment Controls */}
+          <TripStopsManager
+            tripId={trip.id}
+            origin={trip.origin}
+            destination={trip.destination}
+            startDate={trip.start_date}
+            travellersCount={trip.travellers_count}
+            budgetPerPerson={Math.round(trip.total_budget / Math.max(1, trip.travellers_count))}
+            accommodationPreference="balanced"
+            interests={[]}
+            days={trip.days}
+            isMultiDestination={Boolean(trip.is_multi_destination)}
+            returnToOrigin={trip.return_to_origin ?? true}
+            stopsPlan={trip.stops_plan || []}
+            routeSegments={trip.route_segments || []}
+            routeSummary={trip.route_summary}
+            onTripUpdated={loadTrip}
+            onNotify={(m) => setToast(m)}
+            onError={(e) => setError(e)}
+            onShareGroup={() => {
+              router.push(
+                `/groups?tripId=${trip.id}&name=${encodeURIComponent(trip.title)}&origin=${encodeURIComponent(trip.origin)}&destination=${encodeURIComponent(trip.destination)}&days=${trip.days}`
+              );
+            }}
+          />
+
           {trip.memory_influence.length > 0 && (
             <Card className="bg-[#EEF0E6]/60 border-[#D6DAC9] p-5">
               <div className="flex items-center gap-2 text-xs font-medium text-[#454E35] mb-3">
@@ -1102,6 +1205,10 @@ export default function TripDetailsPage() {
               const bookingUrl =
                 (hasSnap ? snap?.booking_url : undefined) || rec?.booking_url;
               const fare = (hasSnap ? snap?.total_fare : undefined) ?? rec?.total_fare;
+              const legs = (hasSnap ? snap?.legs : undefined) || rec?.legs || [];
+              const railConnNote =
+                (hasSnap ? snap?.rail_connectivity_note : undefined) ||
+                rec?.rail_connectivity_note;
               const metaItems = [
                 serviceLabel,
                 classLabel ? `Class ${classLabel}` : null,
@@ -1131,6 +1238,29 @@ export default function TripDetailsPage() {
                       <p className="text-xs text-[#75675A] mt-1">
                         {metaItems.join(" · ")}
                       </p>
+                    )}
+                    {railConnNote && !isFlight && (
+                      <p className="text-[11px] text-[#8D613A] mt-1.5 leading-snug">
+                        {railConnNote}
+                      </p>
+                    )}
+                    {legs.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-[#E6DDCF]/70 space-y-1 text-[11px]">
+                        {legs.map((lg, idx) => (
+                          <p key={`sel-leg-${idx}`} className="text-[#30251F] leading-snug">
+                            <span className="font-semibold text-[#A77B55]">
+                              Leg {lg.leg_number ?? idx + 1}:
+                            </span>{" "}
+                            {lg.mode === "road"
+                              ? lg.train_name
+                              : `${lg.train_number} ${lg.train_name}`}{" "}
+                            <span className="text-[#75675A] tabular-nums">
+                              ({lg.from_code || lg.from_station} {parseClockTime(lg.departure_time).time} →{" "}
+                              {lg.to_code || lg.to_station} {parseClockTime(lg.arrival_time).time})
+                            </span>
+                          </p>
+                        ))}
+                      </div>
                     )}
                   </div>
 
@@ -1280,7 +1410,9 @@ export default function TripDetailsPage() {
               </div>
 
               <p className="pt-3 border-t border-[#FFFCF5]/12 text-xs text-[#D7CBBF]">
-                Includes transport, stay, food &amp; activities
+                {trip.is_multi_destination
+                  ? `~${formatINR(Math.round((trip.budget_breakdown?.total_estimated || 0) / Math.max(1, trip.travellers_count)))}/pax · Daily avg ${formatINR(Math.round((trip.budget_breakdown?.total_estimated || 0) / Math.max(1, trip.days)))}`
+                  : "Includes transport, stay, food & activities"}
               </p>
             </Card>
           </div>
@@ -1410,6 +1542,17 @@ export default function TripDetailsPage() {
                           >
                             <span className="h-7 px-3 rounded-full bg-[#30251F] text-[#F8F4EA] text-xs font-medium flex items-center">
                               Day {dayNum}
+                              {(() => {
+                                const sd =
+                                  trip.stops_plan?.find(
+                                    (sp) =>
+                                      sp.day_range &&
+                                      dayNum >= sp.day_range[0] &&
+                                      dayNum <= sp.day_range[1]
+                                  )?.destination ||
+                                  dayItems.find((i) => i.destination_name)?.destination_name;
+                                return trip.is_multi_destination && sd ? ` – ${sd}` : "";
+                              })()}
                             </span>
                             <span className="text-xs text-[#75675A]">
                               {dayItems.length} scheduled stop{dayItems.length !== 1 ? "s" : ""}
@@ -1479,12 +1622,12 @@ export default function TripDetailsPage() {
                                             <label className="block text-[11px] font-medium text-[#75675A] mb-1">
                                               Cost (₹)
                                             </label>
-                                            <Input
-                                              type="number"
+                                            <NumericInput
+                                              min={0}
+                                              fallback={0}
+                                              allowDecimal
                                               value={editCost}
-                                              onChange={(e) =>
-                                                setEditCost(Number(e.target.value) || 0)
-                                              }
+                                              onValueChange={setEditCost}
                                               placeholder="0"
                                             />
                                           </div>
@@ -1812,10 +1955,12 @@ export default function TripDetailsPage() {
                         <label className="block text-[11px] font-medium text-[#75675A] mb-1">
                           Cost (₹)
                         </label>
-                        <Input
-                          type="number"
+                        <NumericInput
+                          min={0}
+                          fallback={0}
+                          allowDecimal
                           value={newCost}
-                          onChange={(e) => setNewCost(Number(e.target.value) || 0)}
+                          onValueChange={setNewCost}
                           placeholder="0"
                         />
                       </div>
@@ -1856,6 +2001,20 @@ export default function TripDetailsPage() {
                     pins={mapPins}
                     originLabel={trip.origin}
                     destinationLabel={trip.destination}
+                    routeSegments={trip.is_multi_destination ? trip.route_segments : undefined}
+                    stopMarkers={
+                      trip.is_multi_destination && trip.stops_plan
+                        ? trip.stops_plan.map((sp, i) => ({
+                            id: `trip-stop-${sp.stop_index ?? i}`,
+                            stopNumber: (sp.stop_index ?? i) + 1,
+                            destination: sp.destination,
+                            days: sp.days,
+                            lat: sp.latitude,
+                            lon: sp.longitude,
+                            highlights: sp.top_attractions,
+                          }))
+                        : undefined
+                    }
                   />
                 </CardContent>
               </Card>
@@ -1969,21 +2128,24 @@ export default function TripDetailsPage() {
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[#75675A] mb-1">Budget Delta (₹)</label>
-                      <Input
-                        type="number"
-                        step={500}
+                      <NumericInput
+                        allowNegative
+                        fallback={0}
+                        placeholder="0"
                         value={simBudgetDelta}
-                        onChange={(e) => setSimBudgetDelta(Number(e.target.value) || 0)}
+                        onValueChange={setSimBudgetDelta}
                       />
                     </div>
                     <div>
                       <label className="block text-[#75675A] mb-1">Extra / Fewer Days</label>
-                      <Input
-                        type="number"
+                      <NumericInput
+                        allowNegative
                         min={-2}
                         max={5}
+                        fallback={0}
+                        placeholder="0"
                         value={simExtraDays}
-                        onChange={(e) => setSimExtraDays(Number(e.target.value) || 0)}
+                        onValueChange={setSimExtraDays}
                       />
                     </div>
                   </div>

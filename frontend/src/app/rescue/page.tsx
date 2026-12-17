@@ -19,6 +19,7 @@ import {
   CardContent,
   CardHeader,
   Input,
+  NumericInput,
   SectionLabel,
   Select,
   StatusNotice,
@@ -282,30 +283,31 @@ function RescueContent() {
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="block text-[#75675A] mb-1">Delay (m)</label>
-                  <Input
-                    type="number"
+                  <NumericInput
                     min={0}
+                    fallback={0}
                     value={delayMinutes}
-                    onChange={(e) => setDelayMinutes(Number(e.target.value) || 0)}
+                    onValueChange={setDelayMinutes}
                   />
                 </div>
                 <div>
                   <label className="block text-[#75675A] mb-1">Extra ₹</label>
-                  <Input
-                    type="number"
+                  <NumericInput
                     min={0}
+                    fallback={0}
+                    allowDecimal
                     value={extraCost}
-                    onChange={(e) => setExtraCost(Number(e.target.value) || 0)}
+                    onValueChange={setExtraCost}
                   />
                 </div>
                 <div>
                   <label className="block text-[#75675A] mb-1">Day</label>
-                  <Input
-                    type="number"
+                  <NumericInput
                     min={1}
                     max={21}
+                    fallback={1}
                     value={affectedDay}
-                    onChange={(e) => setAffectedDay(Number(e.target.value) || 1)}
+                    onValueChange={setAffectedDay}
                   />
                 </div>
               </div>

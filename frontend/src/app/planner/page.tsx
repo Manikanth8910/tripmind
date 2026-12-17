@@ -20,6 +20,11 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import {
+  MultiDestinationBuilder,
+  PlannerStopDraft,
+  RoutePreviewResponse,
+} from "@/components/MultiDestinationBuilder";
+import {
   Badge,
   Button,
   Card,
@@ -27,6 +32,7 @@ import {
   CardHeader,
   EditorialImage,
   Input,
+  NumericInput,
   SectionLabel,
   Select,
   StatusNotice,
@@ -111,6 +117,23 @@ interface NormalizedOption {
   booking_url?: string | null;
   last_updated?: string | null;
   highlights?: string[];
+  via?: string;
+  direct_rail_available?: boolean;
+  rail_connectivity_note?: string;
+  legs?: Array<{
+    leg_number?: number;
+    mode?: string;
+    train_number: string;
+    train_name: string;
+    from_station: string;
+    from_code?: string;
+    to_station: string;
+    to_code?: string;
+    departure_time: string;
+    arrival_time: string;
+    duration_label?: string;
+    layover_note?: string;
+  }>;
 }
 
 interface RecommendationCardData {
@@ -150,7 +173,15 @@ interface DiscoveryRecommendationsResponse {
   destination: string;
   trains: NormalizedOption[];
   flights: NormalizedOption[];
-  rail_meta: { data_source?: string; is_live?: boolean; notice?: string; last_updated?: string };
+  rail_meta: {
+    data_source?: string;
+    is_live?: boolean;
+    notice?: string;
+    last_updated?: string;
+    direct_rail_available?: boolean;
+    rail_connectivity_note?: string;
+    nearest_railhead?: string;
+  };
   flight_meta: { data_source?: string; is_live?: boolean; notice?: string; last_updated?: string };
   last_updated: string | null;
   hindsight_status?: string;
@@ -252,7 +283,15 @@ interface GeneratedTrip {
       budget_breakdown: {
         total_estimated: number;
         per_person_estimated: number;
+        daily_average_spend?: number;
         within_budget: boolean;
+        intercity_transport_total?: number;
+        per_destination_costs?: Array<{
+          stop_index?: number;
+          destination: string;
+          days: number;
+          total: number;
+        }>;
         categories: Record<string, number>;
       };
       reality_check: { overall_score: number };
@@ -266,6 +305,21 @@ interface GeneratedTrip {
   >;
 }
 
+function addCalendarDays(dateStr: string, offsetDays: number): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  d.setUTCDate(d.getUTCDate() + offsetDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function computeInclusiveDays(start: string, end: string): number {
+  const s = new Date(`${start}T00:00:00Z`);
+  const e = new Date(`${end}T00:00:00Z`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 5;
+  const diff = Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  return Math.min(21, Math.max(1, diff));
+}
+
 function PlannerContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -273,14 +327,31 @@ function PlannerContent() {
   const [step, setStep] = useState(1);
   const [origin, setOrigin] = useState("Hyderabad");
   const [destination, setDestination] = useState("Mysore");
+  const [tripMode, setTripMode] = useState<"single" | "multi">("single");
+  const [multiStops, setMultiStops] = useState<PlannerStopDraft[]>([
+    { id: "init-gokarna", destination: "Gokarna", days: 2 },
+    { id: "init-murudeshwar", destination: "Murudeshwar", days: 1 },
+    { id: "init-dandeli", destination: "Dandeli", days: 2 },
+  ]);
+  const [returnToOrigin, setReturnToOrigin] = useState(true);
+  const [routePreview, setRoutePreview] = useState<RoutePreviewResponse | null>(null);
   const [startDate, setStartDate] = useState("2027-01-15");
-  const [returnDate, setReturnDate] = useState("");
-  const [daysInput, setDaysInput] = useState("5");
+  const [returnDate, setReturnDate] = useState("2027-01-19");
   const [adultsInput, setAdultsInput] = useState("2");
   const [childrenInput, setChildrenInput] = useState("0");
   const [budgetInput, setBudgetInput] = useState("15000");
 
-  const days = Math.min(21, Math.max(1, parseInt(daysInput, 10) || 1));
+  const multiTotalDays = multiStops.reduce((acc, s) => acc + Math.max(1, Number(s.days || 1)), 0);
+  const singleDays = computeInclusiveDays(startDate, returnDate);
+  const days = tripMode === "multi" && multiStops.length >= 2 ? multiTotalDays : singleDays;
+  const activePrimaryDestination =
+    tripMode === "multi" && multiStops.length >= 1
+      ? multiStops[0].destination.trim() || destination
+      : destination;
+  const activeRouteLabel =
+    tripMode === "multi" && multiStops.length >= 2
+      ? multiStops.map((s) => s.destination.trim()).join(" → ")
+      : destination;
   const adults = Math.min(9, Math.max(1, parseInt(adultsInput, 10) || 1));
   const children = Math.min(8, Math.max(0, parseInt(childrenInput, 10) || 0));
   const budgetPerPerson = Math.max(1000, parseInt(budgetInput, 10) || 5000);
@@ -399,7 +470,11 @@ function PlannerContent() {
     if (originParam) setOrigin(originParam);
     if (dateParam) setStartDate(dateParam);
     if (travParam) setAdultsInput(String(Math.max(1, Number(travParam) || 2)));
-    if (daysParam) setDaysInput(String(Math.max(1, Number(daysParam) || 5)));
+    if (daysParam || dateParam) {
+      const effectiveStart = dateParam || "2027-01-15";
+      const targetDays = daysParam ? Math.min(21, Math.max(1, Number(daysParam) || 5)) : 5;
+      setReturnDate(addCalendarDays(effectiveStart, targetDays - 1));
+    }
     if (paceParam && ["relaxed", "moderate", "packed"].includes(paceParam)) {
       setTravelPace(paceParam);
     }
@@ -514,9 +589,9 @@ function PlannerContent() {
             auth: Boolean(getToken()),
             body: JSON.stringify({
               origin,
-              destination,
+              destination: activePrimaryDestination,
               departure_date: startDate,
-              return_date: returnDate || null,
+              return_date: addCalendarDays(startDate, Math.max(0, days - 1)) || null,
               adults,
               children,
               preferred_class: trainClass,
@@ -544,7 +619,7 @@ function PlannerContent() {
           spots_ranked?: Array<{ name: string; category: string; description?: string; cost_inr?: number }>;
           restaurants?: Array<{ name: string; cuisine?: string }>;
         }>(
-          `/api/destinations/research?destination=${encodeURIComponent(destination)}&days=${days}&travellers_count=${totalTravellers}&budget_per_person=${budgetPerPerson}&travel_date=${encodeURIComponent(startDate)}`,
+          `/api/destinations/research?destination=${encodeURIComponent(activePrimaryDestination)}&days=${days}&travellers_count=${totalTravellers}&budget_per_person=${budgetPerPerson}&travel_date=${encodeURIComponent(startDate)}`,
           { auth: Boolean(getToken()) }
         ).catch(() => null),
       ]);
@@ -647,11 +722,23 @@ function PlannerContent() {
       const chosenMode =
         selectedOption?.mode ||
         (transportPref === "flight" ? "flight" : "train");
+      const isMultiSubmit = tripMode === "multi" && multiStops.length >= 2;
       const trip = await apiRequest<GeneratedTrip>("/api/trips", {
         method: "POST",
         body: JSON.stringify({
           origin,
-          destination,
+          destination: isMultiSubmit
+            ? multiStops.map((s) => s.destination.trim()).join(" → ")
+            : destination,
+          destinations: isMultiSubmit
+            ? multiStops.map((s) => ({
+                destination: s.destination.trim(),
+                days: Math.max(1, Number(s.days || 1)),
+                stay_preference: s.stay_preference || stayPref,
+                notes: s.notes || "",
+              }))
+            : null,
+          return_to_origin: returnToOrigin,
           start_date: startDate,
           days,
           travellers_count: totalTravellers,
@@ -772,21 +859,24 @@ function PlannerContent() {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[#75675A] mb-1.5">Budget Delta (₹)</label>
-                    <Input
-                      type="number"
-                      step={500}
+                    <NumericInput
+                      allowNegative
+                      fallback={0}
+                      placeholder="0"
                       value={simBudgetDelta}
-                      onChange={(e) => setSimBudgetDelta(Number(e.target.value) || 0)}
+                      onValueChange={setSimBudgetDelta}
                     />
                   </div>
                   <div>
                     <label className="block text-[#75675A] mb-1.5">Extra / Fewer Days</label>
-                    <Input
-                      type="number"
+                    <NumericInput
+                      allowNegative
                       min={-2}
                       max={5}
+                      fallback={0}
+                      placeholder="0"
                       value={simExtraDays}
-                      onChange={(e) => setSimExtraDays(Number(e.target.value) || 0)}
+                      onValueChange={setSimExtraDays}
                     />
                   </div>
                 </div>
@@ -951,86 +1041,210 @@ function PlannerContent() {
           <CardContent className="p-7 sm:p-9 space-y-7">
             {step === 1 && (
               <div className="space-y-6 accordion-enter">
-                <div>
-                  <SectionLabel>Step 01 · Route &amp; Schedule</SectionLabel>
-                  <h2 className="type-section-heading text-[#30251F] mt-1">
-                    Where &amp; when are you travelling?
-                  </h2>
-                </div>
-
-                <div className="grid sm:grid-cols-2 gap-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-[#75675A] mb-1.5">
-                      Origin City / Airport / Station
-                    </label>
-                    <Input value={origin} onChange={(e) => setOrigin(e.target.value)} required />
+                    <SectionLabel>Step 01 · Route &amp; Schedule</SectionLabel>
+                    <h2 className="type-section-heading text-[#30251F] mt-1">
+                      {tripMode === "multi"
+                        ? "Plan your connected multi-destination circuit"
+                        : "Where & when are you travelling?"}
+                    </h2>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#75675A] mb-1.5">
-                      Destination City / Airport / Station
-                    </label>
-                    <Input
-                      value={destination}
-                      onChange={(e) => setDestination(e.target.value)}
-                      required
-                    />
-                  </div>
-                </div>
 
-                <div className="flex flex-wrap gap-2">
-                  {CURATED_DESTINATIONS.map((d) => (
+                  {/* Single vs Multi-Destination Mode Selector */}
+                  <div className="inline-flex rounded-full bg-[#F1EBDD] p-1 border border-[#D5C5AA] text-xs font-medium">
                     <button
-                      key={d}
                       type="button"
-                      onClick={() => setDestination(d)}
-                      className={`px-3 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
-                        destination.toLowerCase() === d.toLowerCase()
-                          ? "bg-[#30251F] text-[#F8F4EA] border-[#30251F]"
-                          : "bg-[#F8F4EA] text-[#75675A] border-[#E6DDCF] hover:border-[#A77B55]"
+                      onClick={() => setTripMode("single")}
+                      className={`px-3.5 py-1.5 rounded-full transition-colors cursor-pointer ${
+                        tripMode === "single"
+                          ? "bg-[#30251F] text-[#FFFCF5]"
+                          : "text-[#75675A] hover:text-[#30251F]"
                       }`}
                     >
-                      {d}
+                      Single Destination
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setTripMode("multi")}
+                      className={`px-3.5 py-1.5 rounded-full transition-colors cursor-pointer ${
+                        tripMode === "multi"
+                          ? "bg-[#30251F] text-[#FFFCF5]"
+                          : "text-[#75675A] hover:text-[#30251F]"
+                      }`}
+                    >
+                      Multi-Destination ({multiStops.length} Stops)
+                    </button>
+                  </div>
                 </div>
 
-                <div className="grid sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-[#75675A] mb-1.5">
-                      Departure Date
-                    </label>
-                    <Input
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                      required
+                {tripMode === "single" ? (
+                  <>
+                    <div className="grid sm:grid-cols-2 gap-5">
+                      <div>
+                        <label className="block text-xs font-medium text-[#75675A] mb-1.5">
+                          Origin City / Airport / Station
+                        </label>
+                        <Input value={origin} onChange={(e) => setOrigin(e.target.value)} required />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <label className="block text-xs font-medium text-[#75675A]">
+                            Destination City / Airport / Station
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const firstDest = destination.trim() || "Gokarna";
+                              setMultiStops([
+                                {
+                                  id: `s1-${Date.now()}`,
+                                  destination: firstDest,
+                                  days: Math.max(1, Math.min(4, Math.floor(singleDays / 2) || 2)),
+                                  stay_preference: stayPref,
+                                },
+                                {
+                                  id: `s2-${Date.now()}`,
+                                  destination: firstDest.toLowerCase() === "gokarna" ? "Murudeshwar" : "Dandeli",
+                                  days: 2,
+                                  stay_preference: stayPref,
+                                },
+                              ]);
+                              setTripMode("multi");
+                            }}
+                            className="text-[11px] font-medium text-[#A77B55] hover:text-[#30251F] cursor-pointer"
+                          >
+                            + Add Destination (Multi-Stop)
+                          </button>
+                        </div>
+                        <Input
+                          value={destination}
+                          onChange={(e) => setDestination(e.target.value)}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {CURATED_DESTINATIONS.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setDestination(d)}
+                          className={`px-3 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
+                            destination.toLowerCase() === d.toLowerCase()
+                              ? "bg-[#30251F] text-[#F8F4EA] border-[#30251F]"
+                              : "bg-[#F8F4EA] text-[#75675A] border-[#E6DDCF] hover:border-[#A77B55]"
+                          }`}
+                        >
+                          {d}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="grid sm:grid-cols-2 gap-5">
+                        <div>
+                          <label className="block text-xs font-medium text-[#75675A] mb-1.5">
+                            Departure Date
+                          </label>
+                          <Input
+                            type="date"
+                            value={startDate}
+                            onChange={(e) => {
+                              const nextStart = e.target.value;
+                              setStartDate(nextStart);
+                              if (nextStart) {
+                                setReturnDate(addCalendarDays(nextStart, days - 1));
+                              }
+                            }}
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[#75675A] mb-1.5">
+                            Return Date
+                          </label>
+                          <Input
+                            type="date"
+                            min={startDate}
+                            max={addCalendarDays(startDate, 20)}
+                            value={returnDate}
+                            onChange={(e) => {
+                              const nextRet = e.target.value;
+                              if (!nextRet) return;
+                              if (nextRet < startDate) {
+                                setReturnDate(startDate);
+                              } else {
+                                const maxRet = addCalendarDays(startDate, 20);
+                                setReturnDate(nextRet > maxRet ? maxRet : nextRet);
+                              }
+                            }}
+                            required
+                          />
+                        </div>
+                      </div>
+                      <p className="text-xs text-[#75675A] tabular-nums">
+                        Itinerary length:{" "}
+                        <strong className="text-[#30251F]">
+                          {pluralize(days, "day")}
+                          {days > 1 ? ` · ${pluralize(days - 1, "night")}` : ""}
+                        </strong>{" "}
+                        (computed automatically from your travel dates)
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-5">
+                    <div className="grid sm:grid-cols-3 gap-4">
+                      <div>
+                        <label className="block text-xs font-medium text-[#75675A] mb-1.5">
+                          Starting Origin Point
+                        </label>
+                        <Input
+                          value={origin}
+                          onChange={(e) => setOrigin(e.target.value)}
+                          placeholder="Hyderabad"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#75675A] mb-1.5">
+                          Departure Date
+                        </label>
+                        <Input
+                          type="date"
+                          value={startDate}
+                          onChange={(e) => setStartDate(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#75675A] mb-1.5">
+                          Circuit End Date
+                        </label>
+                        <div className="h-11 px-3.5 rounded-xl bg-[#F1EBDD] border border-[#D5C5AA] flex items-center justify-between text-xs text-[#30251F] tabular-nums">
+                          <span>{addCalendarDays(startDate, Math.max(0, days - 1))}</span>
+                          <Badge variant="bronze">{days}D total</Badge>
+                        </div>
+                      </div>
+                    </div>
+
+                    <MultiDestinationBuilder
+                      origin={origin}
+                      stops={multiStops}
+                      onStopsChange={setMultiStops}
+                      returnToOrigin={returnToOrigin}
+                      onReturnToOriginChange={setReturnToOrigin}
+                      travellersCount={totalTravellers}
+                      budgetPerPerson={budgetPerPerson}
+                      startDate={startDate}
+                      accommodationPreference={stayPref}
+                      interests={interests}
+                      onPreviewUpdate={setRoutePreview}
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#75675A] mb-1.5">
-                      Return Date (optional)
-                    </label>
-                    <Input
-                      type="date"
-                      value={returnDate}
-                      onChange={(e) => setReturnDate(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#75675A] mb-1.5">
-                      Itinerary Days
-                    </label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={21}
-                      value={daysInput}
-                      onChange={(e) => setDaysInput(e.target.value)}
-                      onBlur={() => setDaysInput(String(days))}
-                      required
-                    />
-                  </div>
-                </div>
+                )}
               </div>
             )}
 
@@ -1296,10 +1510,20 @@ function PlannerContent() {
 
                 <div className="rounded-2xl bg-[#F1EBDD]/80 border border-[#D5C5AA]/80 p-5 grid sm:grid-cols-2 gap-4 text-xs tabular-nums">
                   <div>
-                    <span className="text-[#75675A]">Route & Dates</span>
+                    <span className="text-[#75675A]">
+                      {tripMode === "multi" && multiStops.length >= 2
+                        ? `Multi-Stop Circuit (${multiStops.length} Stops · ${days}D)`
+                        : "Route & Dates"}
+                    </span>
                     <p className="font-medium text-[#30251F] text-sm mt-0.5">
-                      {origin} → {destination} · {startDate}
+                      {origin} → {activeRouteLabel}
+                      {tripMode === "multi" && returnToOrigin ? ` → ${origin}` : ""} · {startDate}
                     </p>
+                    {tripMode === "multi" && routePreview && (
+                      <p className="text-[11px] text-[#75675A] mt-0.5">
+                        ~{routePreview.total_distance_km} km est. · ~{routePreview.total_travel_hours}h total transit · Intercity est. {formatINR(routePreview.estimated_intercity_transport_total)}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <span className="text-[#75675A]">Party & Total Cap</span>
@@ -1510,25 +1734,41 @@ function PlannerContent() {
           <Card surface="espresso" className="overflow-hidden">
             <div className="h-44 relative">
               <EditorialImage
-                src={getDestinationImage(destination)}
-                alt={destination}
+                src={getDestinationImage(activePrimaryDestination)}
+                alt={activeRouteLabel}
                 className="h-full w-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#30251F] via-[#30251F]/25 to-transparent" />
               <div className="absolute bottom-3 left-5 right-5 text-[#FFFCF5]">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#D8B491]">
-                  Journey Brief
+                  {tripMode === "multi" && multiStops.length >= 2
+                    ? `Multi-Stop Brief (${multiStops.length} Stops)`
+                    : "Journey Brief"}
                 </p>
-                <h3 className="type-destination-title text-[#FFFCF5]">
-                  {origin} → {destination}
+                <h3 className="type-destination-title text-[#FFFCF5] truncate">
+                  {origin} → {activeRouteLabel}
                 </h3>
               </div>
             </div>
             <CardContent className="p-5 space-y-3 text-xs tabular-nums">
               <div className="flex justify-between py-2 border-b border-[#FFFCF5]/12">
-                <span className="text-[#D7CBBF]">Departure</span>
-                <span className="font-medium text-[#FFFCF5]">{startDate}</span>
+                <span className="text-[#D7CBBF]">Dates</span>
+                <span className="font-medium text-[#FFFCF5]">
+                  {startDate} →{" "}
+                  {tripMode === "multi" && multiStops.length >= 2
+                    ? addCalendarDays(startDate, Math.max(0, days - 1))
+                    : returnDate}{" "}
+                  ({pluralize(days, "day")})
+                </span>
               </div>
+              {tripMode === "multi" && routePreview && (
+                <div className="flex justify-between py-2 border-b border-[#FFFCF5]/12">
+                  <span className="text-[#D7CBBF]">Circuit Distance</span>
+                  <span className="font-medium text-[#D8B491]">
+                    ~{routePreview.total_distance_km} km · ~{routePreview.total_travel_hours}h
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between py-2 border-b border-[#FFFCF5]/12">
                 <span className="text-[#D7CBBF]">Travellers</span>
                 <span className="font-medium text-[#FFFCF5]">
@@ -1708,6 +1948,23 @@ function PlannerContent() {
                             opt.mode
                           )}
                         </p>
+                        {opt.legs && opt.legs.length > 0 && (
+                          <div className="pt-1.5 mt-1.5 border-t border-[#D5C5AA]/70 space-y-1 text-[11px] text-[#30251F]">
+                            {opt.legs.map((lg, idx) => (
+                              <p key={`rec-leg-${idx}`} className="leading-snug">
+                                <span className="font-semibold text-[#A77B55]">
+                                  Leg {lg.leg_number ?? idx + 1}:
+                                </span>{" "}
+                                {lg.mode === "road"
+                                  ? lg.train_name
+                                  : `${lg.train_number} ${lg.train_name}`}{" "}
+                                <span className="text-[#75675A]">
+                                  ({lg.from_code || lg.from_station} → {lg.to_code || lg.to_station})
+                                </span>
+                              </p>
+                            ))}
+                          </div>
+                        )}
                         <p className="text-[#8D613A]">{opt.availability_status}</p>
                       </div>
 
@@ -1813,6 +2070,12 @@ function PlannerContent() {
             <Card>
               <CardHeader className="border-b border-[#E6DDCF]">
                 <SectionLabel>Retrieved Rail Corridors ({discoveryResult.trains.length})</SectionLabel>
+                {discoveryResult.rail_meta?.direct_rail_available === false &&
+                  discoveryResult.rail_meta?.rail_connectivity_note && (
+                    <p className="text-xs font-medium text-[#8D613A] mt-1.5">
+                      {discoveryResult.rail_meta.rail_connectivity_note}
+                    </p>
+                  )}
                 <p className="text-xs text-[#75675A] mt-1">
                   {discoveryResult.rail_meta?.notice}
                 </p>
@@ -1837,6 +2100,16 @@ function PlannerContent() {
                           {formatServiceCode(t.train_number || t.identifier, "train")} ·{" "}
                           {t.duration_label} · {formatStopsOrTransfers(t.transfers ?? 0, "train")}
                         </p>
+                        {t.legs && t.legs.length > 0 && (
+                          <div className="pt-1 space-y-0.5 text-[11px] text-[#75675A]">
+                            {t.legs.map((lg, idx) => (
+                              <p key={`${t.id}-l-${idx}`}>
+                                Leg {lg.leg_number ?? idx + 1}: {lg.train_number} {lg.train_name} (
+                                {lg.from_code || lg.from_station} → {lg.to_code || lg.to_station})
+                              </p>
+                            ))}
+                          </div>
+                        )}
                         <p className="text-[#8D613A]">{t.availability_status}</p>
                       </div>
                       <div className="text-right shrink-0 space-y-1 tabular-nums">
@@ -2218,6 +2491,32 @@ function PlannerContent() {
                       </div>
 
                       <div className="space-y-1.5 pt-1">
+                        {v.budget_breakdown?.per_destination_costs &&
+                          Array.isArray(v.budget_breakdown.per_destination_costs) &&
+                          v.budget_breakdown.per_destination_costs.length > 0 && (
+                            <div className="pb-2 mb-2 border-b border-[#E6DDCF] space-y-1">
+                              <p className="text-[11px] uppercase tracking-[0.14em] text-[#75675A]">
+                                Per-Destination Breakdown
+                              </p>
+                              <div className="grid grid-cols-1 gap-1">
+                                {(v.budget_breakdown.per_destination_costs as Array<{
+                                  destination: string;
+                                  days: number;
+                                  total: number;
+                                }>).map((dc, dIdx) => (
+                                  <div
+                                    key={`${dc.destination}-${dIdx}`}
+                                    className="flex items-center justify-between text-[11px] tabular-nums"
+                                  >
+                                    <span className="text-[#30251F] font-medium">
+                                      {dc.destination} ({dc.days}D)
+                                    </span>
+                                    <span className="text-[#75675A]">{formatINR(dc.total)}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         <p className="text-[11px] uppercase tracking-[0.14em] text-[#75675A]">
                           Sample Schedule
                         </p>

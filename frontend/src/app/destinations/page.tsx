@@ -25,6 +25,7 @@ import {
   CardContent,
   EditorialImage,
   Input,
+  NumericInput,
   SectionLabel,
   Select,
   StatusNotice,
@@ -707,32 +708,31 @@ function DestinationsContent() {
           </div>
           <div>
             <label className="block text-[#75675A] font-medium mb-1">Budget / Person (₹)</label>
-            <Input
-              type="number"
+            <NumericInput
               min={2000}
-              step={1000}
+              fallback={15000}
               value={budgetPerPerson}
-              onChange={(e) => setBudgetPerPerson(Number(e.target.value) || 15000)}
+              onValueChange={setBudgetPerPerson}
             />
           </div>
           <div>
             <label className="block text-[#75675A] font-medium mb-1">Duration (days)</label>
-            <Input
-              type="number"
+            <NumericInput
               min={1}
               max={21}
+              fallback={4}
               value={days}
-              onChange={(e) => setDays(Number(e.target.value) || 4)}
+              onValueChange={setDays}
             />
           </div>
           <div>
             <label className="block text-[#75675A] font-medium mb-1">Travellers</label>
-            <Input
-              type="number"
+            <NumericInput
               min={1}
               max={20}
+              fallback={2}
               value={travellersCount}
-              onChange={(e) => setTravellersCount(Number(e.target.value) || 2)}
+              onValueChange={setTravellersCount}
             />
           </div>
         </div>

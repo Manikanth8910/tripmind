@@ -163,6 +163,13 @@ class PersistenceService:
                 and (c.return_date or None) == (return_date or None)
                 and (c.search_preferences or {}) == (preferences or {})
             ):
+                # Bypass legacy unverified train caches created before verified multi-leg rail routing
+                has_stale_train = any(
+                    opt.mode == "train" and not (opt.raw_payload or {}).get("corridor_verified")
+                    for opt in (c.transport_options or [])
+                )
+                if has_stale_train:
+                    continue
                 return c
         return None
 

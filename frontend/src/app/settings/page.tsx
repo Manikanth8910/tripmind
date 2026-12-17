@@ -11,6 +11,7 @@ import {
   CardContent,
   CardHeader,
   Input,
+  NumericInput,
   SectionLabel,
   Select,
   StatusNotice,
@@ -297,12 +298,12 @@ function SettingsContent() {
                     <label className="block text-xs font-medium text-[#75675A] mb-1">
                       Preferred Trip Duration (days)
                     </label>
-                    <Input
-                      type="number"
+                    <NumericInput
                       min={1}
                       max={30}
+                      fallback={4}
                       value={tripDurationDays}
-                      onChange={(e) => setTripDurationDays(Number(e.target.value) || 4)}
+                      onValueChange={setTripDurationDays}
                     />
                   </div>
                   <div className="sm:col-span-2">
@@ -423,12 +424,11 @@ function SettingsContent() {
                   <label className="block text-xs font-medium text-[#75675A] mb-1">
                     Preferred Budget per Person (₹)
                   </label>
-                  <Input
-                    type="number"
+                  <NumericInput
                     min={1000}
-                    step={500}
+                    fallback={15000}
                     value={defaultBudget}
-                    onChange={(e) => setDefaultBudget(Number(e.target.value) || 15000)}
+                    onValueChange={setDefaultBudget}
                   />
                 </div>
                 <div>

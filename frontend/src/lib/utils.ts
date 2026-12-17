@@ -155,7 +155,13 @@ export function formatServiceCode(
     return clean.toLowerCase().startsWith("flight") ? clean : `Flight ${clean}`;
   }
   if (mode === "train") {
-    return clean.toLowerCase().startsWith("train") ? clean : `Train ${clean}`;
+    const lower = clean.toLowerCase();
+    if (lower.startsWith("train")) return clean;
+    if (lower.startsWith("via ") || lower.startsWith("connecting") || lower.startsWith("gateway")) {
+      return clean;
+    }
+    if (clean.includes("+") || clean.includes("/")) return `Trains ${clean}`;
+    return `Train ${clean}`;
   }
   return /^\d+$/.test(clean) ? `Train ${clean}` : clean;
 }
