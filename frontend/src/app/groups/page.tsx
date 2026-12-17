@@ -6,9 +6,12 @@ import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
+  Calendar,
   CheckCircle2,
   Copy,
   KeyRound,
+  Link2,
+  Pencil,
   Plus,
   Shield,
   Sparkles,
@@ -31,8 +34,15 @@ import {
   Select,
   StatusNotice,
 } from "@/components/ui/primitives";
-import { apiRequest } from "@/lib/api";
-import { formatINR, pluralize, titleCase } from "@/lib/utils";
+import { apiRequest, getToken } from "@/lib/api";
+import {
+  MAX_TRAVEL_DATE,
+  formatINR,
+  getTodayIsoDate,
+  pluralize,
+  titleCase,
+  validateIsoDate,
+} from "@/lib/utils";
 
 interface GroupMember {
   id?: number;
@@ -120,48 +130,9 @@ interface GroupTripData {
     amount: number;
     paid_by_member: string;
     split_type: string;
+    participants?: string[];
   }>;
 }
-
-const PRESET_4_FRIENDS: GroupMember[] = [
-  {
-    name: "Person A (Arjun)",
-    individual_budget: 18000,
-    preferred_transport: "train",
-    role: "admin",
-    interests: ["Adventure", "Nature"],
-    accommodation_preference: "balanced",
-    comfort_requirement: "moderate",
-    preferred_activities: ["Trekking", "Pine Trails"],
-  },
-  {
-    name: "Person B (Meera)",
-    individual_budget: 15000,
-    preferred_transport: "train",
-    interests: ["Scenic", "Nature"],
-    accommodation_preference: "balanced",
-    comfort_requirement: "relaxed",
-    preferred_activities: ["Lakes", "Botanical Gardens"],
-  },
-  {
-    name: "Person C (Kabir)",
-    individual_budget: 22000,
-    preferred_transport: "flight",
-    interests: ["Scenic", "Food"],
-    accommodation_preference: "comfort",
-    comfort_requirement: "comfort",
-    preferred_activities: ["Resort Relaxation", "Cafes"],
-  },
-  {
-    name: "Person D (Riya)",
-    individual_budget: 11000,
-    preferred_transport: "train",
-    interests: ["Nature", "Budget-friendly"],
-    accommodation_preference: "budget",
-    comfort_requirement: "budget",
-    preferred_activities: ["Toy Train", "Walking"],
-  },
-];
 
 function GroupTravelContent() {
   const searchParams = useSearchParams();
@@ -169,7 +140,7 @@ function GroupTravelContent() {
   const [groups, setGroups] = useState<GroupTripData[]>([]);
   const [activeGroup, setActiveGroup] = useState<GroupTripData | null>(null);
   const [groupName, setGroupName] = useState(
-    searchParams.get("name") || "Nilgiri Friends Squad"
+    searchParams.get("name") || ""
   );
   const [origin, setOrigin] = useState(searchParams.get("origin") || "Hyderabad");
   const [destination, setDestination] = useState(
@@ -199,23 +170,65 @@ function GroupTravelContent() {
 
   const [voterName, setVoterName] = useState("");
   const [loading, setLoading] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [generatingTrip, setGeneratingTrip] = useState(false);
+  const [tripStartDate, setTripStartDate] = useState<string>(() => {
+    const today = getTodayIsoDate();
+    const [y, m, d] = today.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, d + 21)).toISOString().slice(0, 10);
+  });
+  const [editingMemberId, setEditingMemberId] = useState<number | null>(null);
+  const [editBudget, setEditBudget] = useState(15000);
+  const [editTransport, setEditTransport] = useState("train");
+  const [editComfort, setEditComfort] = useState("moderate");
+  const [editInterests, setEditInterests] = useState("");
+  const [expUseSubset, setExpUseSubset] = useState(false);
+  const [expParticipants, setExpParticipants] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const showError = (msg: string) => {
+    setToast(null);
+    setError(msg);
+  };
+
+  const showSuccess = (msg: string) => {
+    setError(null);
+    setToast(msg);
+  };
+
   useEffect(() => {
+    const joinParam = searchParams.get("join");
+    if (joinParam && joinParam.trim()) {
+      setJoinCode(joinParam.trim().toUpperCase());
+      showSuccess(`Invite code ${joinParam.trim().toUpperCase()} pre-filled — set your budget & click Join.`);
+    }
+    if (!getToken()) {
+      setInitialLoading(false);
+      return;
+    }
     apiRequest<{ groups: GroupTripData[] }>("/api/groups")
       .then((res) => {
         setGroups(res.groups);
         if (res.groups.length > 0) {
-          setActiveGroup(res.groups[0]);
-          const first = res.groups[0].members[0]?.name || "";
+          const matched = linkedTripIdParam
+            ? res.groups.find((g) => g.trip_id === Number(linkedTripIdParam))
+            : undefined;
+          const picked = matched || res.groups[0];
+          setActiveGroup(picked);
+          const first = picked.members[0]?.name || "";
           setVoterName(first);
           setExpPaidBy(first);
+          setExpParticipants(first ? [first] : []);
         }
       })
-      .catch(() => {});
-  }, []);
+      .catch((err) => {
+        showError(err instanceof Error ? err.message : "Could not load your group trips.");
+      })
+      .finally(() => {
+        setInitialLoading(false);
+      });
+  }, [linkedTripIdParam, searchParams]);
 
   const syncUpdatedGroup = (updated: GroupTripData) => {
     setActiveGroup(updated);
@@ -224,29 +237,66 @@ function GroupTravelContent() {
         ? prev.map((g) => (g.id === updated.id ? updated : g))
         : [updated, ...prev]
     );
-    if (!voterName && updated.members.length > 0) setVoterName(updated.members[0].name);
-    if (!expPaidBy && updated.members.length > 0) setExpPaidBy(updated.members[0].name);
+    const memberNames = updated.members.map((m) => m.name);
+    const fallbackName = memberNames[0] || "";
+    if (!voterName || !memberNames.includes(voterName)) {
+      setVoterName(fallbackName);
+    }
+    const nextPaidBy =
+      expPaidBy && memberNames.includes(expPaidBy) ? expPaidBy : fallbackName;
+    if (nextPaidBy !== expPaidBy) {
+      setExpPaidBy(nextPaidBy);
+    }
+    setExpParticipants((prev) => {
+      const filtered = prev.filter((p) => memberNames.includes(p));
+      if (filtered.length > 0) return filtered;
+      return nextPaidBy ? [nextPaidBy] : [];
+    });
   };
 
-  const handleCreatePresetGroup = async () => {
+  const handleCreateGroup = async () => {
+    const cleanName = groupName.trim() || `${destination.trim() || "Group"} Trip`;
+    const cleanOrigin = origin.trim();
+    const cleanDest = destination.trim();
+    if (cleanName.length < 2) {
+      showError("Group name must be at least 2 characters.");
+      return;
+    }
+    if (cleanOrigin.length < 2 || cleanDest.length < 2) {
+      showError("Please enter valid origin and destination city names.");
+      return;
+    }
+    if (cleanOrigin.toLowerCase() === cleanDest.toLowerCase()) {
+      showError("Origin and destination must be different cities.");
+      return;
+    }
+    if (!Number.isFinite(days) || days < 1 || days > 21) {
+      showError("Trip duration must be between 1 and 21 days.");
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
       const created = await apiRequest<GroupTripData>("/api/groups", {
         method: "POST",
         body: JSON.stringify({
-          name: groupName,
-          origin,
-          destination,
+          name: cleanName,
+          origin: cleanOrigin,
+          destination: cleanDest,
           days,
           trip_id: linkedTripIdParam ? Number(linkedTripIdParam) : null,
-          members: PRESET_4_FRIENDS,
+          members: [],
         }),
       });
       syncUpdatedGroup(created);
-      setToast("Group created with invitation code, consensus preferences & shared budget.");
+      setEditingMemberId(null);
+      setGroupName("");
+      showSuccess(
+        "Group created! Add co-travellers below or share your invite code so friends can join."
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create group.");
+      showError(err instanceof Error ? err.message : "Failed to create group.");
     } finally {
       setLoading(false);
     }
@@ -254,13 +304,21 @@ function GroupTravelContent() {
 
   const handleJoinGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!joinCode.trim()) return;
+    const code = joinCode.trim().toUpperCase();
+    if (code.length < 4) {
+      showError("Enter a valid invitation code (at least 4 characters).");
+      return;
+    }
+    if (!Number.isFinite(joinBudget) || joinBudget < 500 || joinBudget > 10_000_000) {
+      showError("Personal budget must be between ₹500 and ₹1,00,00,000.");
+      return;
+    }
     setError(null);
     try {
       const joined = await apiRequest<GroupTripData>("/api/groups/join", {
         method: "POST",
         body: JSON.stringify({
-          invite_code: joinCode.trim(),
+          invite_code: code,
           individual_budget: joinBudget,
           preferred_transport: joinTransport,
           interests: joinInterests.split(",").map((s) => s.trim()).filter(Boolean),
@@ -268,15 +326,32 @@ function GroupTravelContent() {
       });
       syncUpdatedGroup(joined);
       setJoinCode("");
-      setToast(`Joined group "${joined.name}" cleanly and refreshed shared plan.`);
+      showSuccess(`Joined group "${joined.name}" cleanly and refreshed shared plan.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to join group.");
+      showError(err instanceof Error ? err.message : "Failed to join group.");
     }
   };
 
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeGroup || !memName.trim()) return;
+    if (!activeGroup) return;
+    const cleanMember = memName.trim();
+    if (cleanMember.length < 1) {
+      showError("Participant name cannot be empty.");
+      return;
+    }
+    if (
+      activeGroup.members.some(
+        (m) => m.name.trim().toLowerCase() === cleanMember.toLowerCase()
+      )
+    ) {
+      showError(`"${cleanMember}" is already in this group.`);
+      return;
+    }
+    if (!Number.isFinite(memBudget) || memBudget < 500 || memBudget > 10_000_000) {
+      showError("Participant budget must be between ₹500 and ₹1,00,00,000.");
+      return;
+    }
     setError(null);
     try {
       const updated = await apiRequest<GroupTripData>(
@@ -284,7 +359,7 @@ function GroupTravelContent() {
         {
           method: "POST",
           body: JSON.stringify({
-            name: memName,
+            name: cleanMember,
             individual_budget: memBudget,
             preferred_transport: memTransport,
             interests: memInterests.split(",").map((s) => s.trim()).filter(Boolean),
@@ -296,9 +371,46 @@ function GroupTravelContent() {
       );
       syncUpdatedGroup(updated);
       setMemName("");
-      setToast("Participant added & compromise options recalculated.");
+      showSuccess("Participant added & compromise options recalculated.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add member.");
+      showError(err instanceof Error ? err.message : "Failed to add member.");
+    }
+  };
+
+  const startEditMember = (member: GroupMember) => {
+    if (!member.id) return;
+    setEditingMemberId(member.id);
+    setEditBudget(member.individual_budget);
+    setEditTransport(member.preferred_transport || "train");
+    setEditComfort(member.comfort_requirement || "moderate");
+    setEditInterests((member.interests || []).join(", "));
+  };
+
+  const handleSaveMemberEdit = async (memberId: number) => {
+    if (!activeGroup) return;
+    if (!Number.isFinite(editBudget) || editBudget < 500 || editBudget > 10_000_000) {
+      showError("Updated budget must be between ₹500 and ₹1,00,00,000.");
+      return;
+    }
+    try {
+      const updated = await apiRequest<GroupTripData>(
+        `/api/groups/${activeGroup.id}/members/${memberId}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            individual_budget: editBudget,
+            preferred_transport: editTransport,
+            accommodation_preference: editComfort,
+            comfort_requirement: editComfort,
+            interests: editInterests.split(",").map((s) => s.trim()).filter(Boolean),
+          }),
+        }
+      );
+      syncUpdatedGroup(updated);
+      setEditingMemberId(null);
+      showSuccess("Updated participant preferences & recalculated group consensus.");
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Could not update member preferences.");
     }
   };
 
@@ -314,9 +426,9 @@ function GroupTravelContent() {
         }
       );
       syncUpdatedGroup(updated);
-      setToast(`Updated ${member.name}'s role to ${nextRole}.`);
+      showSuccess(`Updated ${member.name}'s role to ${nextRole}.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update member role.");
+      showError(err instanceof Error ? err.message : "Could not update member role.");
     }
   };
 
@@ -327,10 +439,11 @@ function GroupTravelContent() {
         `/api/groups/${activeGroup.id}/members/${memberId}`,
         { method: "DELETE" }
       );
+      if (editingMemberId === memberId) setEditingMemberId(null);
       syncUpdatedGroup(updated);
-      setToast("Member removed & group budget updated.");
+      showSuccess("Member removed & group budget updated.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not remove member.");
+      showError(err instanceof Error ? err.message : "Could not remove member.");
     }
   };
 
@@ -345,34 +458,70 @@ function GroupTravelContent() {
         }
       );
       syncUpdatedGroup(updated);
-      setToast(`Recorded ${voterName}'s vote.`);
+      showSuccess(`Recorded ${voterName}'s vote.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Vote failed.");
+      showError(err instanceof Error ? err.message : "Vote failed.");
     }
+  };
+
+  const toggleExpenseParticipant = (name: string) => {
+    setExpParticipants((prev) => {
+      if (prev.includes(name)) {
+        return prev.length > 1 ? prev.filter((p) => p !== name) : prev;
+      }
+      return [...prev, name];
+    });
   };
 
   const handleAddGroupExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeGroup || !expTitle.trim() || !expPaidBy) return;
+    if (!activeGroup) return;
+    const cleanTitle = expTitle.trim();
+    if (cleanTitle.length < 2) {
+      showError("Expense title must be at least 2 characters.");
+      return;
+    }
+    if (!Number.isFinite(expAmount) || expAmount < 1 || expAmount > 10_000_000) {
+      showError("Expense amount must be between ₹1 and ₹1,00,00,000.");
+      return;
+    }
+    if (!expPaidBy || !activeGroup.members.some((m) => m.name === expPaidBy)) {
+      showError("Select a valid group member who paid for this expense.");
+      return;
+    }
+    const targetParticipants =
+      expSplitType === "individual"
+        ? expParticipants.length > 0
+          ? expParticipants
+          : [expPaidBy]
+        : expUseSubset
+        ? expParticipants
+        : [];
+    if ((expSplitType === "individual" || expUseSubset) && targetParticipants.length === 0) {
+      showError("Select at least one participant for this expense split.");
+      return;
+    }
+
     try {
       const updated = await apiRequest<GroupTripData>(
         `/api/groups/${activeGroup.id}/expenses`,
         {
           method: "POST",
           body: JSON.stringify({
-            title: expTitle.trim(),
+            title: cleanTitle,
             category: expCat,
             amount: expAmount,
             paid_by_member: expPaidBy,
             split_type: expSplitType,
+            participants: targetParticipants,
           }),
         }
       );
       syncUpdatedGroup(updated);
       setExpTitle("");
-      setToast("Group expense recorded & member settlements updated.");
+      showSuccess("Group expense recorded & member settlements updated.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add group expense.");
+      showError(err instanceof Error ? err.message : "Could not add group expense.");
     }
   };
 
@@ -384,24 +533,65 @@ function GroupTravelContent() {
         { method: "DELETE" }
       );
       syncUpdatedGroup(updated);
+      showSuccess("Removed expense and updated member settlements.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete group expense.");
+      showError(err instanceof Error ? err.message : "Could not delete group expense.");
     }
   };
 
+  const leadingOptionId = (() => {
+    if (!activeGroup) return "opt_split_harmony";
+    const votesMap = activeGroup.votes || {};
+    const validIds = activeGroup.compromise_options.map((o) => o.option_id);
+    if (validIds.length === 0) return "opt_split_harmony";
+    const priority: Record<string, number> = {
+      opt_split_harmony: 3,
+      opt_budget_anchor: 2,
+      opt_comfort_central: 1,
+    };
+    let bestId = validIds.includes("opt_split_harmony") ? "opt_split_harmony" : validIds[0];
+    let bestCount = (votesMap[bestId] || []).length;
+    for (const oid of validIds) {
+      const c = (votesMap[oid] || []).length;
+      if (
+        c > bestCount ||
+        (c === bestCount && (priority[oid] || 0) > (priority[bestId] || 0))
+      ) {
+        bestId = oid;
+        bestCount = c;
+      }
+    }
+    return bestId;
+  })();
+
   const handleGenerateBalancedTrip = async () => {
     if (!activeGroup) return;
+    const dateErr = validateIsoDate(tripStartDate, { label: "Departure date" });
+    if (dateErr) {
+      showError(dateErr);
+      return;
+    }
     setGeneratingTrip(true);
     setError(null);
     try {
-      const res = await apiRequest<{ trip: { id: number; title: string } }>(
-        `/api/groups/${activeGroup.id}/create-trip`,
-        { method: "POST" }
-      );
-      setToast(`Created balanced group itinerary "${res.trip.title}"!`);
-      setActiveGroup({ ...activeGroup, trip_id: res.trip.id });
+      const res = await apiRequest<{
+        trip: { id: number; title: string };
+        group?: GroupTripData;
+      }>(`/api/groups/${activeGroup.id}/create-trip`, {
+        method: "POST",
+        body: JSON.stringify({
+          start_date: tripStartDate,
+          option_id: leadingOptionId,
+        }),
+      });
+      if (res.group) {
+        syncUpdatedGroup(res.group);
+      } else {
+        syncUpdatedGroup({ ...activeGroup, trip_id: res.trip.id });
+      }
+      showSuccess(`Created group itinerary "${res.trip.title}"!`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not generate group itinerary.");
+      showError(err instanceof Error ? err.message : "Could not generate group itinerary.");
     } finally {
       setGeneratingTrip(false);
     }
@@ -423,7 +613,11 @@ function GroupTravelContent() {
           <div className="grid sm:grid-cols-5 gap-3 items-end">
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-[#75675A] mb-1">Group Name</label>
-              <Input value={groupName} onChange={(e) => setGroupName(e.target.value)} />
+              <Input
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                placeholder="e.g. Nilgiri Friends Trip"
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-[#75675A] mb-1">Origin</label>
@@ -445,9 +639,12 @@ function GroupTravelContent() {
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <Button variant="primary" onClick={handleCreatePresetGroup} disabled={loading}>
+            <p className="text-xs text-[#75675A]">
+              You will start as group admin with your travel profile, and can add co-travellers or share an invite code immediately.
+            </p>
+            <Button variant="primary" onClick={handleCreateGroup} disabled={loading}>
               <Sparkles className="h-4 w-4" />
-              {loading ? "Analyzing..." : "Create Group & Analyze Preferences"}
+              {loading ? "Creating..." : "Create Group & Share Invite"}
             </Button>
           </div>
 
@@ -458,9 +655,11 @@ function GroupTravelContent() {
                   key={g.id}
                   onClick={() => {
                     setActiveGroup(g);
+                    setEditingMemberId(null);
                     const first = g.members[0]?.name || "";
                     setVoterName(first);
                     setExpPaidBy(first);
+                    setExpParticipants(first ? [first] : []);
                   }}
                   className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
                     activeGroup?.id === g.id
@@ -491,7 +690,8 @@ function GroupTravelContent() {
             </div>
             <div className="grid grid-cols-2 gap-2">
               <NumericInput
-                min={2000}
+                min={500}
+                max={10_000_000}
                 fallback={14000}
                 value={joinBudget}
                 onValueChange={setJoinBudget}
@@ -512,27 +712,51 @@ function GroupTravelContent() {
         </Card>
       </div>
 
+      {!initialLoading && !activeGroup && (
+        <Card className="p-8 text-center space-y-2 bg-[#FFFCF5] border border-[#E6DDCF]">
+          <p className="font-editorial text-2xl text-[#30251F]">No group trips yet</p>
+          <p className="text-xs text-[#75675A] max-w-md mx-auto">
+            Create a group trip above to add co-travellers or share an invite code, or join an
+            existing group using a friend&apos;s invitation code.
+          </p>
+        </Card>
+      )}
+
       {activeGroup && (
         <div className="grid lg:grid-cols-12 gap-6 items-start">
           {/* LEFT: Travellers, Invite Controls & Group Budget Settlements */}
           <div className="lg:col-span-5 space-y-5">
             <Card>
               <CardHeader className="border-b border-[#E6DDCF] space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <SectionLabel>Invite &amp; Member Roles</SectionLabel>
                   {activeGroup.invite_code && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(activeGroup.invite_code || "");
-                        setToast(`Copied invite code ${activeGroup.invite_code}`);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F8F4EA] border border-[#E6DDCF] text-[11px] font-mono text-[#30251F] cursor-pointer"
-                    >
-                      <KeyRound className="h-3 w-3 text-[#A77B55]" />
-                      {activeGroup.invite_code}
-                      <Copy className="h-3 w-3 text-[#75675A]" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(activeGroup.invite_code || "");
+                          showSuccess(`Copied invite code ${activeGroup.invite_code}`);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F8F4EA] border border-[#E6DDCF] text-[11px] font-mono text-[#30251F] cursor-pointer hover:border-[#A77B55]"
+                      >
+                        <KeyRound className="h-3 w-3 text-[#A77B55]" />
+                        {activeGroup.invite_code}
+                        <Copy className="h-3 w-3 text-[#75675A]" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const url = `${window.location.origin}/groups?join=${activeGroup.invite_code}`;
+                          navigator.clipboard?.writeText(url);
+                          showSuccess(`Copied invite link for ${activeGroup.invite_code}`);
+                        }}
+                        title="Copy Shareable Invite Link"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F8F4EA] border border-[#E6DDCF] text-[11px] text-[#30251F] cursor-pointer hover:border-[#A77B55]"
+                      >
+                        <Link2 className="h-3 w-3 text-[#A77B55]" /> Link
+                      </button>
+                    </div>
                   )}
                 </div>
                 <h3 className="font-editorial text-2xl text-[#30251F] flex items-center gap-2">
@@ -564,6 +788,18 @@ function GroupTravelContent() {
                       <div className="flex items-center gap-3 pt-1 text-[11px]">
                         <button
                           type="button"
+                          onClick={() =>
+                            editingMemberId === m.id
+                              ? setEditingMemberId(null)
+                              : startEditMember(m)
+                          }
+                          className="inline-flex items-center gap-1 text-[#30251F] hover:underline cursor-pointer"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          {editingMemberId === m.id ? "Cancel Edit" : "Edit"}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleRoleToggle(m)}
                           className="inline-flex items-center gap-1 text-[#A77B55] hover:underline cursor-pointer"
                         >
@@ -579,6 +815,51 @@ function GroupTravelContent() {
                             <Trash2 className="h-3 w-3" /> Remove
                           </button>
                         )}
+                      </div>
+                    )}
+                    {activeGroup.is_admin && m.id && editingMemberId === m.id && (
+                      <div className="mt-2 pt-2.5 border-t border-[#D5C5AA]/70 space-y-2">
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <NumericInput
+                            min={500}
+                            max={10_000_000}
+                            fallback={15000}
+                            value={editBudget}
+                            onValueChange={setEditBudget}
+                            placeholder="Budget ₹"
+                          />
+                          <Select
+                            value={editTransport}
+                            onChange={(e) => setEditTransport(e.target.value)}
+                          >
+                            <option value="train">Train</option>
+                            <option value="flight">Flight</option>
+                            <option value="either">Either</option>
+                          </Select>
+                          <Select
+                            value={editComfort}
+                            onChange={(e) => setEditComfort(e.target.value)}
+                          >
+                            <option value="budget">Budget</option>
+                            <option value="moderate">Moderate</option>
+                            <option value="comfort">Comfort</option>
+                          </Select>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <Input
+                            placeholder="Interests (comma-separated)"
+                            value={editInterests}
+                            onChange={(e) => setEditInterests(e.target.value)}
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            onClick={() => handleSaveMemberEdit(m.id!)}
+                          >
+                            Save
+                          </Button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -601,7 +882,8 @@ function GroupTravelContent() {
                       />
                       <NumericInput
                         placeholder="Budget ₹"
-                        min={0}
+                        min={500}
+                        max={10_000_000}
                         fallback={10000}
                         value={memBudget}
                         onValueChange={setMemBudget}
@@ -715,7 +997,8 @@ function GroupTravelContent() {
                   <div className="grid grid-cols-3 gap-2">
                     <NumericInput
                       min={1}
-                      fallback={0}
+                      max={10_000_000}
+                      fallback={500}
                       allowDecimal
                       value={expAmount}
                       onValueChange={setExpAmount}
@@ -729,14 +1012,63 @@ function GroupTravelContent() {
                     </Select>
                     <Select
                       value={expSplitType}
-                      onChange={(e) =>
-                        setExpSplitType(e.target.value as "shared" | "individual")
-                      }
+                      onChange={(e) => {
+                        const next = e.target.value as "shared" | "individual";
+                        setExpSplitType(next);
+                        if (next === "individual" && expPaidBy) {
+                          setExpParticipants([expPaidBy]);
+                        } else if (next === "shared") {
+                          setExpUseSubset(false);
+                        }
+                      }}
                     >
                       <option value="shared">Shared Equal</option>
-                      <option value="individual">Individual</option>
+                      <option value="individual">For Member(s)</option>
                     </Select>
                   </div>
+                  {expSplitType === "shared" && activeGroup.members.length > 1 && (
+                    <label className="flex items-center gap-2 text-[11px] text-[#75675A] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={expUseSubset}
+                        onChange={(e) => {
+                          setExpUseSubset(e.target.checked);
+                          if (e.target.checked && expParticipants.length === 0) {
+                            setExpParticipants(activeGroup.members.map((m) => m.name));
+                          }
+                        }}
+                      />
+                      Split only among selected participants
+                    </label>
+                  )}
+                  {(expSplitType === "individual" || expUseSubset) && (
+                    <div className="space-y-1">
+                      <p className="text-[11px] text-[#75675A]">
+                        {expSplitType === "individual"
+                          ? "Charged to member(s):"
+                          : "Split equally between:"}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeGroup.members.map((m) => {
+                          const selected = expParticipants.includes(m.name);
+                          return (
+                            <button
+                              key={m.name}
+                              type="button"
+                              onClick={() => toggleExpenseParticipant(m.name)}
+                              className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors cursor-pointer ${
+                                selected
+                                  ? "bg-[#30251F] text-[#F8F4EA] border-[#30251F]"
+                                  : "bg-[#F8F4EA] text-[#75675A] border-[#E6DDCF]"
+                              }`}
+                            >
+                              {m.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <div className="flex gap-2">
                     <Select value={expCat} onChange={(e) => setExpCat(e.target.value)}>
                       <option value="accommodation">Accommodation</option>
@@ -745,6 +1077,7 @@ function GroupTravelContent() {
                       <option value="food">Food</option>
                       <option value="local_transport">Local Transit</option>
                       <option value="activities">Activities</option>
+                      <option value="other">Other</option>
                     </Select>
                     <Button type="submit" size="sm" variant="primary" className="shrink-0">
                       Add Expense
@@ -763,6 +1096,9 @@ function GroupTravelContent() {
                           <p className="font-medium text-[#30251F]">{e.title}</p>
                           <p className="text-[10px] text-[#75675A]">
                             Paid by {e.paid_by_member} · {e.split_type} · {titleCase(e.category)}
+                            {e.participants && e.participants.length > 0
+                              ? ` · Split: ${e.participants.join(", ")}`
+                              : ""}
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -793,7 +1129,7 @@ function GroupTravelContent() {
                     {activeGroup.name} · {activeGroup.origin} → {activeGroup.destination} ({activeGroup.days}D)
                   </h3>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {activeGroup.trip_id && (
                     <Link href={`/trips/${activeGroup.trip_id}`}>
                       <Button size="sm" variant="outline">
@@ -802,14 +1138,32 @@ function GroupTravelContent() {
                     </Link>
                   )}
                   {activeGroup.is_admin && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={handleGenerateBalancedTrip}
-                      disabled={generatingTrip}
-                    >
-                      {generatingTrip ? "Composing..." : "Generate Balanced Itinerary"}
-                    </Button>
+                    <>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#75675A]">
+                        <Calendar className="h-3.5 w-3.5 text-[#A77B55]" />
+                        <Input
+                          type="date"
+                          aria-label="Group departure date"
+                          min={getTodayIsoDate()}
+                          max={MAX_TRAVEL_DATE}
+                          value={tripStartDate}
+                          onChange={(e) => setTripStartDate(e.target.value)}
+                          className="h-8 w-36 text-xs py-1 px-2"
+                        />
+                      </label>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={handleGenerateBalancedTrip}
+                        disabled={generatingTrip}
+                      >
+                        {generatingTrip
+                          ? "Composing..."
+                          : activeGroup.trip_id
+                          ? "Regenerate Group Trip"
+                          : "Generate Balanced Itinerary"}
+                      </Button>
+                    </>
                   )}
                 </div>
               </CardHeader>
@@ -966,14 +1320,26 @@ function GroupTravelContent() {
               <CardContent className="pt-5 space-y-4">
                 {activeGroup.compromise_options.map((opt) => {
                   const voters = activeGroup.votes?.[opt.option_id] || [];
+                  const isWinner = opt.option_id === leadingOptionId;
                   return (
                     <div
                       key={opt.option_id}
-                      className="p-5 rounded-2xl border border-[#E6DDCF] bg-[#F8F4EA]/50 space-y-3"
+                      className={`p-5 rounded-2xl border space-y-3 ${
+                        isWinner
+                          ? "border-[#5B6647] bg-[#EEF0E6]/45"
+                          : "border-[#E6DDCF] bg-[#F8F4EA]/50"
+                      }`}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
-                          <h4 className="font-editorial text-xl text-[#30251F]">{opt.title}</h4>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="font-editorial text-xl text-[#30251F]">{opt.title}</h4>
+                            {isWinner && (
+                              <Badge variant="olive">
+                                {totalVotesCast > 0 ? "Leading Vote · Active Plan" : "Default Plan"}
+                              </Badge>
+                            )}
+                          </div>
                           <p className="text-xs text-[#75675A] mt-1">{opt.description}</p>
                         </div>
                         <div className="text-right shrink-0">

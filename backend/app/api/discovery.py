@@ -10,16 +10,24 @@ from app.schemas.schemas import (
     AccommodationSearchRequest,
     BusSearchRequest,
     CombinedTravelSearchRequest,
+    ConversationalTripParseRequest,
     FlightSearchRequest,
+    NearbySpotsExpenseRequest,
     RailwaySearchRequest,
     RecommendationRequest,
     SelectJourneyRequest,
 )
 from app.services.accommodation_service import accommodation_service
-from app.services.bus_service import search_buses
+from app.services.bus_service import (
+    fetch_bus_systems,
+    fetch_live_buses,
+    fetch_transit_alerts,
+    search_buses,
+)
 from app.services.flight_service import search_flights
 from app.services.geo_service import get_map_provider_status
 from app.services.hindsight_service import hindsight_service
+from app.services.multi_destination_service import multi_destination_service
 from app.services.persistence_service import persistence_service
 from app.services.railway_service import search_railways
 from app.services.recommendation_service import recommendation_service
@@ -84,6 +92,98 @@ def railway_search(
     return res
 
 
+@router.get("/api/buses/systems")
+def list_bus_systems(query: Optional[str] = Query(default=None)):
+    systems = fetch_bus_systems(query=query)
+    return {"systems": systems, "count": len(systems)}
+
+
+@router.get("/api/buses/live")
+def get_live_bus_positions(
+    system: str = Query(min_length=2),
+    route: Optional[str] = Query(default=None),
+    limit: int = Query(default=12, ge=1, le=30),
+):
+    return fetch_live_buses(system=system, route=route, limit=limit)
+
+
+@router.get("/api/buses/alerts")
+def get_bus_transit_alerts(
+    system: Optional[str] = Query(default=None),
+    city: Optional[str] = Query(default=None),
+    limit: int = Query(default=8, ge=1, le=25),
+):
+    alerts = fetch_transit_alerts(system=system, city=city, limit=limit)
+    return {"alerts": alerts, "count": len(alerts)}
+
+
+@router.post("/api/buses/search")
+def bus_search(
+    payload: BusSearchRequest,
+    sort_by: str = Query(default="recommended"),
+    max_transfers: Optional[int] = Query(default=None),
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        res = search_buses(
+            source=payload.source,
+            destination=payload.destination,
+            system=payload.system,
+            departure_time=payload.departure_time,
+            travel_date=payload.travel_date,
+            travellers=payload.travellers,
+            bus_type=payload.bus_type,
+            sort_by=sort_by,
+            max_transfers=max_transfers,
+            max_budget=payload.max_budget,
+            preferred_departure_time=payload.preferred_departure_time,
+            journey_type=payload.journey_type,
+            include_live_transit=payload.include_live_transit,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+    options_list = res.get("buses") if res.get("buses") is not None else res.get("journeys", [])
+    if current_user is not None and options_list:
+        saved_search = persistence_service.save_travel_search(
+            db=db,
+            user_id=current_user.id,
+            search_type="bus",
+            origin=payload.source,
+            destination=payload.destination,
+            departure_date=res["travel_date"],
+            return_date=None,
+            adults=payload.travellers,
+            children=0,
+            preferences={
+                "system": res.get("system_id") or payload.system,
+                "bus_type": payload.bus_type,
+                "max_budget": payload.max_budget,
+                "preferred_departure_time": payload.preferred_departure_time,
+                "journey_type": payload.journey_type,
+            },
+            options_payloads=options_list,
+            data_sources={
+                "bus_meta": {
+                    "data_source": res["data_source"],
+                    "system_id": res.get("system_id"),
+                }
+            },
+            is_live=res["is_live"],
+        )
+        res["search_id"] = saved_search.id
+        serialized = [
+            persistence_service.serialize_option(opt)
+            for opt in saved_search.transport_options
+        ]
+        res["buses"] = serialized
+        res["journeys"] = serialized
+    return res
+
+
 @router.post("/api/flights/search")
 def flight_search(
     payload: FlightSearchRequest,
@@ -140,58 +240,6 @@ def flight_search(
         ]
     return res
 
-
-@router.post("/api/buses/search")
-def bus_search(
-    payload: BusSearchRequest,
-    sort_by: str = Query(default="recommended"),
-    current_user: Optional[User] = Depends(get_optional_current_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        res = search_buses(
-            source=payload.source,
-            destination=payload.destination,
-            travel_date=payload.travel_date,
-            travellers=payload.travellers,
-            bus_type=payload.bus_type,
-            max_budget=payload.max_budget,
-            preferred_departure_time=payload.preferred_departure_time,
-            journey_type=payload.journey_type,
-            sort_by=sort_by,
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-        ) from exc
-
-    if current_user is not None:
-        saved_search = persistence_service.save_travel_search(
-            db=db,
-            user_id=current_user.id,
-            search_type="bus",
-            origin=payload.source,
-            destination=payload.destination,
-            departure_date=payload.travel_date,
-            return_date=None,
-            adults=payload.travellers,
-            children=0,
-            preferences={
-                "bus_type": payload.bus_type,
-                "max_budget": payload.max_budget,
-                "preferred_departure_time": payload.preferred_departure_time,
-                "journey_type": payload.journey_type,
-            },
-            options_payloads=res["buses"],
-            data_sources={"bus_meta": {"data_source": res["data_source"]}},
-            is_live=res["is_live"],
-        )
-        res["search_id"] = saved_search.id
-        res["buses"] = [
-            persistence_service.serialize_option(opt)
-            for opt in saved_search.transport_options
-        ]
-    return res
 
 
 @router.post("/api/travel/search")
@@ -745,6 +793,44 @@ async def get_weather(city: str = Query(..., min_length=2)):
     return await get_weather_for_location(city)
 
 
+@router.post("/api/travel/nearby-spots")
+def discover_nearby_spots(
+    payload: NearbySpotsExpenseRequest,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
+    merged_interests = payload.interests or (
+        list((current_user.profile.interests if current_user and current_user.profile else []) or [])
+    )
+    return multi_destination_service.discover_nearby_spots_and_expenses(
+        db=db,
+        origin=payload.origin,
+        destination=payload.destination,
+        travellers_count=payload.travellers_count,
+        days=payload.days,
+        accommodation_preference=payload.accommodation_preference,
+        interests=merged_interests,
+        base_transport_cost=payload.base_transport_cost,
+        base_trip_cost=payload.base_trip_cost,
+        budget_cap=payload.budget_cap,
+        included_spots=payload.included_spots,
+        included_hubs=payload.included_hubs,
+    )
+
+
+@router.post("/api/travel/parse-prompt")
+def parse_conversational_trip_prompt(
+    payload: ConversationalTripParseRequest,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
+    return multi_destination_service.parse_conversational_trip_request(
+        db=db,
+        prompt=payload.prompt,
+        user=current_user,
+    )
+
+
 @router.get("/api/integrations/status")
 def get_integrations_status():
     from app.core.config import get_settings
@@ -755,8 +841,9 @@ def get_integrations_status():
         "hindsight_mode": settings.hindsight_mode,
         "map_provider": get_map_provider_status(),
         "railway_mode": settings.railway_mode,
-        "flight_mode": settings.flight_mode,
         "bus_mode": settings.bus_mode,
+        "flight_mode": settings.flight_mode,
         "accommodation_mode": settings.accommodation_mode,
+        "google_auth_mode": settings.google_auth_mode,
         "weather_mode": "openweathermap_live" if settings.OPENWEATHER_API_KEY else "open_meteo_with_seasonal_fallback",
     }

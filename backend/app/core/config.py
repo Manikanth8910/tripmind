@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     # CORS
     FRONTEND_URL: str = "http://localhost:3000"
     ALLOWED_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    ALLOWED_ORIGIN_REGEX: Optional[str] = r"^https://[a-zA-Z0-9-]+\.vercel\.app$"
 
     # LLM Provider (Azure OpenAI or standard OpenAI)
     AZURE_OPENAI_API_KEY: Optional[str] = None
@@ -48,6 +49,7 @@ class Settings(BaseSettings):
     RAILWAY_API_KEY: Optional[str] = None
     RAILWAY_API_URL: Optional[str] = None
     RAILWAY_API_HOST: Optional[str] = None
+    RAILWAY_LIVE_STATUS_URL: Optional[str] = None
 
     # Bus Provider (Authorized RedBus / AbhiBus / GDS Partner endpoint)
     BUS_API_KEY: Optional[str] = None
@@ -62,6 +64,11 @@ class Settings(BaseSettings):
     # Accommodation Provider (Optional Partner / RapidAPI Hotel endpoint)
     HOTEL_PROVIDER_API_KEY: Optional[str] = None
     HOTEL_PROVIDER_API_URL: Optional[str] = None
+
+    # Google OAuth 2.0 Sign-In
+    GOOGLE_CLIENT_ID: Optional[str] = None
+    GOOGLE_CLIENT_SECRET: Optional[str] = None
+    GOOGLE_REDIRECT_URI: Optional[str] = None
 
     # Search cache TTL (seconds)
     SEARCH_CACHE_TTL_SECONDS: int = 900
@@ -128,6 +135,38 @@ class Settings(BaseSettings):
     @property
     def instagram_token(self) -> Optional[str]:
         return self.INSTAGRAM_ACCESS_TOKEN or self.IG_ACCESS_TOKEN
+
+    @property
+    def google_client_id_configured(self) -> bool:
+        return bool(self.GOOGLE_CLIENT_ID and self.GOOGLE_CLIENT_ID.strip())
+
+    @property
+    def google_oauth_code_enabled(self) -> bool:
+        return bool(
+            self.google_client_id_configured
+            and self.GOOGLE_CLIENT_SECRET
+            and self.GOOGLE_CLIENT_SECRET.strip()
+        )
+
+    @property
+    def google_oauth_enabled(self) -> bool:
+        return self.google_client_id_configured
+
+    @property
+    def google_oauth_mode(self) -> str:
+        if self.google_oauth_code_enabled:
+            return "oauth_code"
+        if self.google_client_id_configured:
+            return "google_identity_services"
+        return "not_configured"
+
+    @property
+    def google_auth_mode(self) -> str:
+        if self.google_oauth_code_enabled:
+            return "google_oauth_live"
+        if self.google_client_id_configured:
+            return "google_identity_services"
+        return "not_configured"
 
 
 @lru_cache

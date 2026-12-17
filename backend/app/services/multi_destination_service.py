@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 import re
 from typing import Any, Optional
 
@@ -63,6 +64,55 @@ def _parse_recommended_days_range(label: str) -> int:
 def _terrain_for(dest_name: str, overview: str = "") -> str:
     blob = f"{dest_name} {overview}".lower()
     return "hill" if any(k in blob for k in _HILL_COAST_FOREST_KEYWORDS) else "urban"
+
+
+def _corridor_point_distance_km(
+    p_lat: float, p_lon: float, a_lat: float, a_lon: float, b_lat: float, b_lon: float
+) -> float:
+    """Minimum great-circle approximation in km from point P to segment A->B."""
+    mid_lat_rad = math.radians((a_lat + b_lat) * 0.5)
+    cos_lat = max(0.2, math.cos(mid_lat_rad))
+    ax, ay = a_lon * 111.32 * cos_lat, a_lat * 110.574
+    bx, by = b_lon * 111.32 * cos_lat, b_lat * 110.574
+    px, py = p_lon * 111.32 * cos_lat, p_lat * 110.574
+    dx, dy = bx - ax, by - ay
+    seg_len2 = dx * dx + dy * dy
+    if seg_len2 <= 1e-6:
+        return round(haversine_km(p_lat, p_lon, a_lat, a_lon), 2)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg_len2))
+    proj_x, proj_y = ax + t * dx, ay + t * dy
+    return round(math.hypot(px - proj_x, py - proj_y), 2)
+
+
+def _estimate_spot_incremental_expense(
+    distance_km: float,
+    entry_cost_per_person: float,
+    duration_mins: int,
+    travellers: int,
+    tier: str = "balanced",
+    terrain: str = "urban",
+) -> dict[str, Any]:
+    dist = max(0.2, float(distance_km))
+    pax = max(1, int(travellers))
+    entry_total = round(max(0.0, float(entry_cost_per_person or 0.0)) * pax, 2)
+    if dist <= 1.2:
+        local_transfer = 0.0
+    else:
+        one_way = recommend_local_transport(
+            dist, travellers=pax, budget_tier=tier, terrain=terrain
+        )
+        fare_one_way = float((one_way.get("best_option") or {}).get("estimated_fare_inr") or 0.0)
+        local_transfer = round(fare_one_way * 1.85, 2)
+    refreshment = round(140.0 * pax, 2) if int(duration_mins or 90) >= 120 else 0.0
+    total = round(entry_total + local_transfer + refreshment, 2)
+    per_person = round(total / pax, 2)
+    return {
+        "entry_cost_total": entry_total,
+        "local_transfer_cost": local_transfer,
+        "refreshment_cost": refreshment,
+        "extra_expense_total": total,
+        "extra_expense_per_person": per_person,
+    }
 
 
 class MultiDestinationService:
@@ -465,11 +515,14 @@ class MultiDestinationService:
                     "name": d.name,
                     "state": d.state,
                     "tagline": d.tagline,
+                    "latitude": float(d.latitude),
+                    "longitude": float(d.longitude),
                     "distance_from_circuit_km": round(dist_from_circuit * 1.22, 1),
                     "recommended_days": (DESTINATION_INTEL_META.get(d.slug, {}).get("recommended_days") or "2–3 days"),
                     "avg_daily_budget_inr": d.avg_daily_budget_inr,
                     "categories": (d.categories or [])[:3],
                     "image_url": d.image_url,
+                    "top_spots": [str(a.get("name")) for a in (d.attractions or [])[:3] if isinstance(a, dict) and a.get("name")],
                 }
             )
         companions.sort(key=lambda c: c["distance_from_circuit_km"])
@@ -477,6 +530,105 @@ class MultiDestinationService:
         total_days = sum(s["days"] for s in stop_previews)
         intercity_fare_est = round(sum(l["estimated_fare_total"] for l in route_info["route_segments"]), 2)
         stay_and_local_est = round(sum(s["estimated_stop_total_inr"] for s in stop_previews), 2)
+
+        top_companions = companions[:4]
+        orig_name = origin_coords.get("name") or origin_clean.title()
+        for comp in top_companions:
+            c_days = _parse_recommended_days_range(comp["recommended_days"])
+            detour_route = self.compute_route_and_optimization(
+                origin_name=orig_name,
+                origin_coords=origin_coords,
+                stop_metas=[
+                    *stop_metas,
+                    {
+                        "name": comp["name"],
+                        "days": c_days,
+                        "coords": {"lat": comp["latitude"], "lon": comp["longitude"]},
+                    },
+                ],
+                return_to_origin=return_to_origin,
+                travellers=travellers_count,
+            )
+            detour_km = max(12.0, round(detour_route["optimized_distance_km"] - route_info["total_distance_km"], 1))
+            detour_hours = max(0.4, round(detour_route["optimized_travel_hours"] - route_info["total_travel_hours"], 1))
+            detour_leg = self.estimate_intercity_leg(
+                leg_index=len(stop_metas) + 1,
+                from_name=stop_metas[-1]["name"] if stop_metas else orig_name,
+                to_name=comp["name"],
+                from_coords=stop_metas[-1]["coords"] if stop_metas else origin_coords,
+                to_coords={"lat": comp["latitude"], "lon": comp["longitude"]},
+                travellers=travellers_count,
+            )
+            extra_transport = round(float(detour_leg["estimated_fare_total"]), 2)
+            extra_stay_local = round(int(comp["avg_daily_budget_inr"] or 2800) * c_days * travellers_count, 2)
+            extra_total = round(extra_transport + extra_stay_local, 2)
+            comp["detour_extra_km"] = detour_km
+            comp["detour_extra_hours"] = detour_hours
+            comp["suggested_stop_days"] = c_days
+            comp["extra_transport_inr"] = extra_transport
+            comp["extra_stay_local_inr"] = extra_stay_local
+            comp["extra_expense_total"] = extra_total
+            comp["extra_expense_per_person"] = round(extra_total / max(1, travellers_count), 2)
+
+        route_alternatives = None
+        if len(stop_metas) >= 2:
+            opt_b_stops = (
+                sorted(stop_metas, key=lambda x: haversine_km(origin_coords["lat"], origin_coords["lon"], x["coords"]["lat"], x["coords"]["lon"]))[:2]
+                if len(stop_metas) >= 3
+                else stop_metas[:1]
+            )
+            opt_b_route = self.compute_route_and_optimization(
+                origin_name=orig_name,
+                origin_coords=origin_coords,
+                stop_metas=opt_b_stops,
+                return_to_origin=return_to_origin,
+                travellers=travellers_count,
+            )
+            opt_b_intercity = round(sum(l["estimated_fare_total"] for l in opt_b_route["route_segments"]), 2)
+            opt_b_stay_est = round(
+                sum(
+                    next(
+                        (s["estimated_daily_budget_inr"] for s in stop_previews if s["destination"].lower() == m["name"].lower()),
+                        2900,
+                    )
+                    for m in opt_b_stops
+                )
+                / max(1, len(opt_b_stops))
+                * total_days
+                * travellers_count,
+                2,
+            )
+            opt_b_total = round(opt_b_intercity + opt_b_stay_est, 2)
+            opt_a_total = round(intercity_fare_est + stay_and_local_est, 2)
+            route_alternatives = {
+                "option_a": {
+                    "label": f"Option A — All {len(stop_previews)} Destinations",
+                    "stops": [m["name"] for m in stop_metas],
+                    "stop_count": len(stop_metas),
+                    "total_days": total_days,
+                    "total_distance_km": route_info["total_distance_km"],
+                    "total_travel_hours": route_info["total_travel_hours"],
+                    "transfers_count": len(route_info["route_segments"]),
+                    "estimated_total_inr": opt_a_total,
+                    "pro": f"Covers {len(stop_metas)} distinct destinations across {total_days} days.",
+                    "con": f"Higher intercity transit (~{route_info['total_travel_hours']}h road/rail travel).",
+                },
+                "option_b": {
+                    "label": f"Option B — Focused {len(opt_b_stops)}-Stop Pace",
+                    "stops": [m["name"] for m in opt_b_stops],
+                    "stop_count": len(opt_b_stops),
+                    "total_days": total_days,
+                    "total_distance_km": opt_b_route["total_distance_km"],
+                    "total_travel_hours": opt_b_route["total_travel_hours"],
+                    "transfers_count": len(opt_b_route["route_segments"]),
+                    "estimated_total_inr": opt_b_total,
+                    "saved_km": round(max(0.0, route_info["total_distance_km"] - opt_b_route["total_distance_km"]), 1),
+                    "saved_hours": round(max(0.0, route_info["total_travel_hours"] - opt_b_route["total_travel_hours"]), 1),
+                    "saved_cost_inr": round(max(0.0, opt_a_total - opt_b_total), 2),
+                    "pro": "Less highway/rail fatigue and deeper relaxed time at each place.",
+                    "con": f"Visits {len(opt_b_stops)} hub(s) instead of {len(stop_metas)}.",
+                },
+            }
 
         return {
             "origin": origin_coords.get("name") or origin_clean.title(),
@@ -487,7 +639,8 @@ class MultiDestinationService:
             "return_to_origin": return_to_origin,
             "total_days": total_days,
             "stops": stop_previews,
-            "recommended_companion_destinations": companions[:4],
+            "recommended_companion_destinations": top_companions,
+            "route_alternatives": route_alternatives,
             "estimated_intercity_transport_total": intercity_fare_est,
             "estimated_combined_trip_total": round(intercity_fare_est + stay_and_local_est, 2),
             **route_info,
@@ -1403,6 +1556,519 @@ class MultiDestinationService:
         fresh["itinerary_items"] = final_items
         fresh["end_date"] = end_date
         return fresh
+
+    def discover_nearby_spots_and_expenses(
+        self,
+        db: Session,
+        origin: str,
+        destination: str,
+        travellers_count: int = 2,
+        days: int = 4,
+        accommodation_preference: str = "balanced",
+        interests: Optional[list[str]] = None,
+        base_transport_cost: Optional[float] = None,
+        base_trip_cost: Optional[float] = None,
+        budget_cap: Optional[float] = None,
+        included_spots: Optional[list[str]] = None,
+        included_hubs: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """
+        Given origin -> destination, returns:
+        1. Baseline route transit + stay estimates from origin to destination
+        2. Nearby tourist spots around the destination with exact incremental expense breakdown
+        3. En-route / nearby excursion hubs along the origin->destination corridor with detour cost
+        4. Dynamic expense summary for selected/checked spots & corridor stops
+        """
+        pax = max(1, int(travellers_count))
+        n_days = max(1, int(days))
+        origin_coords = self.resolve_place_coords(db, origin.strip() or "Hyderabad")
+        dest_res = destination_agent.resolve_destination(
+            db=db,
+            destination_name=destination.strip() or "Ooty",
+            interests=interests or [],
+            budget_per_person=round((budget_cap or (15000 * pax)) / pax, 2),
+            days=n_days,
+            travellers_count=pax,
+        )
+        dest_name = str(dest_res.get("name") or destination.strip().title())
+        dest_lat = float(dest_res.get("latitude") or 11.41)
+        dest_lon = float(dest_res.get("longitude") or 76.70)
+        terrain = _terrain_for(dest_name, dest_res.get("overview", ""))
+
+        direct_leg = self.estimate_intercity_leg(
+            leg_index=1,
+            from_name=origin_coords.get("name") or origin.strip().title(),
+            to_name=dest_name,
+            from_coords=origin_coords,
+            to_coords={"lat": dest_lat, "lon": dest_lon},
+            travellers=pax,
+        )
+        roundtrip_transport_est = (
+            float(base_transport_cost)
+            if base_transport_cost is not None and base_transport_cost > 0
+            else round(float(direct_leg["estimated_fare_total"]) * 2.0, 2)
+        )
+        avg_daily = int(dest_res.get("avg_daily_budget_inr") or 2900)
+        base_stay_food_est = round(avg_daily * n_days * pax, 2)
+        effective_base_total = (
+            float(base_trip_cost)
+            if base_trip_cost is not None and base_trip_cost > 0
+            else round(roundtrip_transport_est + base_stay_food_est, 2)
+        )
+
+        inc_spot_set = {s.strip().lower() for s in (included_spots or []) if s.strip()}
+        inc_hub_set = {h.strip().lower() for h in (included_hubs or []) if h.strip()}
+
+        # 1. Nearby tourist spots in & around the destination
+        destination_spots: list[dict[str, Any]] = []
+        spots_raw = list(dest_res.get("spots_ranked") or [])[:12]
+        for sp in spots_raw:
+            s_name = str(sp.get("name") or "").strip()
+            if not s_name or str(sp.get("category") or "").lower() == "food":
+                continue
+            s_lat = sp.get("lat")
+            s_lon = sp.get("lon")
+            dist_km = sp.get("distance_from_center_km")
+            if dist_km is None and s_lat is not None and s_lon is not None:
+                dist_km = round(haversine_km(dest_lat, dest_lon, float(s_lat), float(s_lon)) * 1.2, 1)
+            dist_km = round(float(dist_km if dist_km is not None else 3.5), 1)
+            dur = int(sp.get("duration_mins") or 90)
+            t_mins = estimate_travel_minutes(dist_km, terrain=terrain)
+            expense = _estimate_spot_incremental_expense(
+                distance_km=dist_km,
+                entry_cost_per_person=float(sp.get("cost_inr") or 0.0),
+                duration_mins=dur,
+                travellers=pax,
+                tier=accommodation_preference,
+                terrain=terrain,
+            )
+            destination_spots.append(
+                {
+                    "id": re.sub(r"[^a-z0-9]+", "-", s_name.lower()).strip("-"),
+                    "name": s_name,
+                    "category": sp.get("category") or "attraction",
+                    "importance_tier": sp.get("importance_tier") or "recommended",
+                    "rating": sp.get("rating"),
+                    "review_count": sp.get("review_count"),
+                    "distance_from_center_km": dist_km,
+                    "travel_time_mins": t_mins,
+                    "duration_mins": dur,
+                    "opening_hours": sp.get("opening_hours") or "08:00-18:00",
+                    "description": sp.get("description") or sp.get("recommendation_explanation") or "",
+                    "source_name": sp.get("source_name") or "Destination Research",
+                    "source_url": sp.get("source_url"),
+                    "included": s_name.lower() in inc_spot_set,
+                    **expense,
+                }
+            )
+            if len(destination_spots) >= 9:
+                break
+
+        # 2. En-route stopovers & nearby regional hubs between origin -> destination
+        orig_lat = float(origin_coords["lat"])
+        orig_lon = float(origin_coords["lon"])
+        corridor_base_km = haversine_km(orig_lat, orig_lon, dest_lat, dest_lon)
+        base_outbound_fare = float(direct_leg["estimated_fare_total"])
+
+        hubs_candidates: list[dict[str, Any]] = []
+        dest_lower = dest_name.strip().lower()
+        orig_lower = str(origin_coords.get("name") or origin).strip().lower()
+
+        for d in db.query(Destination).all():
+            cand_low = d.name.strip().lower()
+            if cand_low == dest_lower or cand_low == orig_lower:
+                continue
+            d_from_dest = round(haversine_km(dest_lat, dest_lon, d.latitude, d.longitude) * 1.22, 1)
+            d_from_orig = haversine_km(orig_lat, orig_lon, d.latitude, d.longitude)
+            d_to_corridor = _corridor_point_distance_km(
+                d.latitude, d.longitude, orig_lat, orig_lon, dest_lat, dest_lon
+            )
+            is_enroute = d_to_corridor <= 125.0 and d_from_orig <= max(180.0, corridor_base_km * 1.05) and d_from_dest >= 25.0
+            sort_metric = min(d_from_dest, d_to_corridor * 1.15) if is_enroute else d_from_dest
+            hubs_candidates.append(
+                {
+                    "row": d,
+                    "dist_from_dest_km": d_from_dest,
+                    "dist_to_corridor_km": round(d_to_corridor * 1.22, 1),
+                    "corridor_role": "En-Route Stopover" if is_enroute else "Nearby Excursion",
+                    "_sort": sort_metric,
+                }
+            )
+        hubs_candidates.sort(key=lambda x: x["_sort"])
+
+        corridor_hubs: list[dict[str, Any]] = []
+        for hc in hubs_candidates[:5]:
+            d = hc["row"]
+            leg_a = self.estimate_intercity_leg(
+                leg_index=1,
+                from_name=origin_coords.get("name") or origin,
+                to_name=d.name,
+                from_coords=origin_coords,
+                to_coords={"lat": d.latitude, "lon": d.longitude},
+                travellers=pax,
+            )
+            leg_b = self.estimate_intercity_leg(
+                leg_index=2,
+                from_name=d.name,
+                to_name=dest_name,
+                from_coords={"lat": d.latitude, "lon": d.longitude},
+                to_coords={"lat": dest_lat, "lon": dest_lon},
+                travellers=pax,
+            )
+            if hc["corridor_role"] == "En-Route Stopover":
+                detour_km = max(12.0, round(leg_a["distance_km"] + leg_b["distance_km"] - direct_leg["distance_km"], 1))
+                detour_hrs = max(0.4, round(leg_a["estimated_hours"] + leg_b["estimated_hours"] - direct_leg["estimated_hours"], 1))
+                extra_transport = round(max(350.0, float(leg_a["estimated_fare_total"]) + float(leg_b["estimated_fare_total"]) - base_outbound_fare), 2)
+            else:
+                # Out-and-back excursion from destination
+                excursion_leg = self.estimate_intercity_leg(
+                    leg_index=2,
+                    from_name=dest_name,
+                    to_name=d.name,
+                    from_coords={"lat": dest_lat, "lon": dest_lon},
+                    to_coords={"lat": d.latitude, "lon": d.longitude},
+                    travellers=pax,
+                )
+                detour_km = round(float(excursion_leg["distance_km"]) * 2.0, 1)
+                detour_hrs = round(float(excursion_leg["estimated_hours"]) * 2.0, 1)
+                extra_transport = round(float(excursion_leg["estimated_fare_total"]) * 1.85, 2)
+
+            stopover_days = 1
+            extra_stay_local = round(int(d.avg_daily_budget_inr or 2800) * stopover_days * pax, 2)
+            extra_total = round(extra_transport + extra_stay_local, 2)
+            corridor_hubs.append(
+                {
+                    "id": re.sub(r"[^a-z0-9]+", "-", d.name.lower()).strip("-"),
+                    "name": d.name,
+                    "state": d.state,
+                    "tagline": d.tagline,
+                    "corridor_role": hc["corridor_role"],
+                    "distance_from_dest_km": hc["dist_from_dest_km"],
+                    "distance_to_corridor_km": hc["dist_to_corridor_km"],
+                    "detour_extra_km": detour_km,
+                    "detour_extra_hours": detour_hrs,
+                    "extra_days": stopover_days,
+                    "recommended_days": (DESTINATION_INTEL_META.get(d.slug, {}).get("recommended_days") or "1–2 days"),
+                    "top_spots": [
+                        str(a.get("name"))
+                        for a in (d.attractions or [])[:3]
+                        if isinstance(a, dict) and a.get("name")
+                    ],
+                    "extra_transport_inr": extra_transport,
+                    "extra_stay_local_inr": extra_stay_local,
+                    "extra_expense_total": extra_total,
+                    "extra_expense_per_person": round(extra_total / pax, 2),
+                    "image_url": d.image_url,
+                    "included": d.name.strip().lower() in inc_hub_set,
+                }
+            )
+
+        added_spots_cost = round(sum(sp["extra_expense_total"] for sp in destination_spots if sp["included"]), 2)
+        added_hubs_cost = round(sum(hb["extra_expense_total"] for hb in corridor_hubs if hb["included"]), 2)
+        added_total = round(added_spots_cost + added_hubs_cost, 2)
+        new_total = round(effective_base_total + added_total, 2)
+        extra_days_added = sum(hb["extra_days"] for hb in corridor_hubs if hb["included"])
+        cap = float(budget_cap) if budget_cap is not None else None
+
+        return {
+            "origin": origin_coords.get("name") or origin.strip().title(),
+            "destination": dest_name,
+            "travellers_count": pax,
+            "days": n_days,
+            "route_overview": direct_leg,
+            "destination_spots": destination_spots,
+            "corridor_hubs": corridor_hubs,
+            "dynamic_summary": {
+                "base_transport_cost": roundtrip_transport_est,
+                "base_stay_food_cost": base_stay_food_est,
+                "base_total_cost": effective_base_total,
+                "added_spots_cost": added_spots_cost,
+                "added_hubs_cost": added_hubs_cost,
+                "added_total_cost": added_total,
+                "new_total_cost": new_total,
+                "new_per_person_cost": round(new_total / pax, 2),
+                "extra_days_added": extra_days_added,
+                "budget_cap": cap,
+                "remaining_after_additions": round(cap - new_total, 2) if cap is not None else None,
+                "within_budget": (new_total <= cap) if cap is not None else True,
+            },
+        }
+
+    def parse_conversational_trip_request(
+        self,
+        db: Session,
+        prompt: str,
+        user: Any = None,
+    ) -> dict[str, Any]:
+        """
+        Stage 1 Intelligent Intake:
+        Extracts origin, single/multi destinations, duration, travellers, budget, transport,
+        stay preference & interests; reads Digital Twin / Hindsight profile; asks ONLY missing
+        clarifying questions that materially alter the journey plan.
+        """
+        from app.agents.memory_agent import memory_agent
+
+        raw = " ".join(prompt.strip().split())
+        low = raw.lower()
+
+        # 1. Extract duration
+        days_val: Optional[int] = None
+        m_days = re.search(r"\b(\d{1,2})\s*[-\s]*(?:day|days|night|nights)\b", low)
+        if m_days:
+            d_num = int(m_days.group(1))
+            days_val = max(1, min(21, d_num + (1 if "night" in m_days.group(0) and "day" not in m_days.group(0) else 0)))
+        elif "weekend" in low:
+            days_val = 3
+
+        # 2. Extract origin & destinations cleanly
+        origin_val: Optional[str] = None
+        dest_names: list[str] = []
+
+        # Pattern: "from <origin> to <dest segment>"
+        m_route = re.search(
+            r"\bfrom\s+([a-zA-Z\s]{2,35}?)\s+(?:to|towards|->|→)\s+([a-zA-Z0-9,\s&->→/]+?)(?=\s+(?:with|for|in|on|within|under|budget|by|via|starting|departing|\d+\s*(?:day|days|people|pax|friends))|[.;]|$)",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_route:
+            origin_val = m_route.group(1).strip(" ,.")
+            dest_seg = m_route.group(2).strip(" ,.")
+            parts = re.split(r"\s*(?:,|->|→|/|&|\band\b)\s*", dest_seg, flags=re.IGNORECASE)
+            dest_names = [p.strip(" .") for p in parts if len(p.strip(" .")) >= 2]
+        else:
+            # Pattern: "visit <dest1, dest2 and dest3>" / "to <dest>"
+            m_visit = re.search(
+                r"\b(?:visit|trip to|travel to|go to|explore)\s+([a-zA-Z0-9,\s&->→/]+?)(?=\s+(?:with|for|from|within|under|budget|by|\d+\s*(?:day|days))|[.;]|$)",
+                raw,
+                re.IGNORECASE,
+            )
+            if m_visit:
+                parts = re.split(r"\s*(?:,|->|→|/|&|\band\b)\s*", m_visit.group(1), flags=re.IGNORECASE)
+                dest_names = [p.strip(" .") for p in parts if len(p.strip(" .")) >= 2]
+            m_from_only = re.search(r"\bfrom\s+([a-zA-Z\s]{2,30}?)(?=\s+(?:with|for|within|on)|\s*[.,]|$)", raw, re.IGNORECASE)
+            if m_from_only and not origin_val:
+                origin_val = m_from_only.group(1).strip(" ,.")
+
+        # Also match known seeded destination names if natural phrasing omitted standard prepositions
+        if not dest_names:
+            known_rows = db.query(Destination).all()
+            found_positions: list[tuple[int, str]] = []
+            for row in known_rows:
+                idx = low.find(row.name.lower())
+                if idx != -1 and (not origin_val or row.name.lower() != origin_val.lower()):
+                    found_positions.append((idx, row.name))
+            found_positions.sort(key=lambda pair: pair[0])
+            dest_names = [name for _, name in found_positions]
+
+        # Deduplicate preserving order
+        seen_dests: set[str] = set()
+        clean_dests: list[str] = []
+        for dn in dest_names:
+            k = dn.strip().lower()
+            if k and k not in seen_dests and (not origin_val or k != origin_val.strip().lower()):
+                seen_dests.add(k)
+                clean_dests.append(dn.strip().title())
+
+        # 3. Extract party size & type
+        travellers_val: Optional[int] = None
+        party_type_val = "friends"
+        m_with_friends = re.search(r"\bwith\s+(\d+)\s+(?:friend|friends|companion|companions)\b", low)
+        if m_with_friends:
+            travellers_val = max(2, min(20, 1 + int(m_with_friends.group(1))))
+            party_type_val = "friends"
+        else:
+            m_group = re.search(r"\b(\d+)\s+(?:friends|people|pax|travellers|travelers|members|adults)\b", low)
+            if m_group:
+                travellers_val = max(1, min(20, int(m_group.group(1))))
+                party_type_val = "family" if "family" in low else "friends"
+            elif "solo" in low or "alone" in low or "myself" in low:
+                travellers_val = 1
+                party_type_val = "solo"
+            elif "couple" in low or "partner" in low:
+                travellers_val = 2
+                party_type_val = "friends"
+            elif "family" in low:
+                travellers_val = 4
+                party_type_val = "family"
+
+        # 4. Extract budget
+        budget_pp: Optional[float] = None
+        m_budget = re.search(r"(?:₹|rs\.?|inr)\s*([\d,]+)(?:\s*(?:/|per)\s*(?:person|head|pax)|each)?", low)
+        if not m_budget:
+            m_budget = re.search(r"\b(?:budget|under|within)\s+(?:of\s+)?([\d,]{4,6})\b", low)
+        if m_budget:
+            raw_amt = float(m_budget.group(1).replace(",", ""))
+            is_total = "total" in low[m_budget.start(): min(len(low), m_budget.end() + 20)] and "per person" not in low
+            if is_total and (travellers_val or 1) > 1:
+                budget_pp = round(raw_amt / max(1, travellers_val or 2), 2)
+            else:
+                budget_pp = raw_amt
+
+        # 5. Extract transport preference, stay style, pace, dates, interests
+        transport_val: Optional[str] = None
+        if any(w in low for w in ("train", "trains", "rail", "railway")):
+            transport_val = "train"
+        elif any(w in low for w in ("flight", "flights", "fly", "air")):
+            transport_val = "flight"
+
+        stay_val: Optional[str] = None
+        if any(w in low for w in ("comfort", "comfortable", "resort", "luxury")):
+            stay_val = "comfort"
+        elif any(w in low for w in ("hostel", "cheap", "budget stay", "economical")):
+            stay_val = "budget"
+        elif any(w in low for w in ("homestay", "boutique", "balanced")):
+            stay_val = "balanced"
+
+        pace_val = "relaxed" if any(w in low for w in ("relax", "slow", "chill")) else "packed" if "packed" in low else "moderate"
+
+        interest_map = {
+            "Nature": ("nature", "greenery", "scenic", "hill", "waterfall", "forest"),
+            "Adventure": ("adventure", "trek", "trekking", "rafting", "hiking"),
+            "Mountains": ("mountain", "mountains", "peak", "ghats", "valley"),
+            "Historical": ("history", "historical", "heritage", "palace", "temple", "fort"),
+            "Food": ("food", "cuisine", "cafe", "dining", "street food"),
+            "Beaches": ("beach", "beaches", "coast", "coastal", "sea"),
+            "Photography": ("photo", "photography", "sunset", "viewpoint"),
+        }
+        interests_out = [label for label, kws in interest_map.items() if any(k in low for k in kws)]
+
+        dates_found = re.findall(r"\b(202\d-\d{2}-\d{2})\b", raw)
+        start_dt = dates_found[0] if len(dates_found) >= 1 else None
+        end_dt = dates_found[1] if len(dates_found) >= 2 else None
+
+        # 6. Check Hindsight Travel Digital Twin & Saved Profile so we skip redundant questions
+        known_twin: list[str] = []
+        profile = getattr(user, "profile", None) if user else None
+        if user is not None:
+            if not origin_val and getattr(user, "home_city", None):
+                origin_val = user.home_city
+                known_twin.append(f"Home origin from profile: {origin_val}")
+            if profile is not None:
+                if not transport_val and getattr(profile, "preferred_transportation", None):
+                    transport_val = profile.preferred_transportation
+                    known_twin.append(f"Preferred transport from Digital Twin: {transport_val}")
+                if not stay_val and getattr(profile, "accommodation_preference", None):
+                    stay_val = profile.accommodation_preference
+                    known_twin.append(f"Stay tier from profile: {stay_val}")
+                if not interests_out and getattr(profile, "interests", None):
+                    interests_out = list(profile.interests)[:4]
+                    known_twin.append(f"Interests from Digital Twin: {', '.join(interests_out)}")
+
+            mem_ctx = memory_agent.recall_for_planning(
+                db=db,
+                user_id=user.id,
+                origin=origin_val or "Hyderabad",
+                destination=", ".join(clean_dests) if clean_dests else "Ooty",
+            )
+            sigs = mem_ctx.get("signals") or {}
+            if sigs.get("prefer_close_to_attractions"):
+                known_twin.append("Hindsight Twin: prioritizes stays within 1 km of attractions to prevent cab overspend")
+            if sigs.get("avoid_overnight_transfers"):
+                known_twin.append("Hindsight Twin: avoids risky tight/overnight transfers")
+
+        # Build stop day split across extracted destinations
+        total_days = days_val or (len(clean_dests) * 2 if len(clean_dests) >= 2 else 4)
+        stops_out: list[dict[str, Any]] = []
+        if clean_dests:
+            base_d = max(1, total_days // len(clean_dests))
+            rem = max(0, total_days - base_d * len(clean_dests))
+            for i, d_name in enumerate(clean_dests):
+                stops_out.append(
+                    {
+                        "destination": d_name,
+                        "days": base_d + (1 if i < rem else 0),
+                        "stay_preference": stay_val or "balanced",
+                    }
+                )
+
+        # 7. Ask ONLY high-impact missing questions NOT supplied and NOT in Digital Twin
+        missing_q: list[dict[str, Any]] = []
+        if not start_dt or (len(clean_dests) <= 1 and not end_dt):
+            missing_q.append(
+                {
+                    "key": "dates",
+                    "question": "What are your exact departure and return travel dates?",
+                    "reason": "Needed to verify day-of-week train schedules, weather forecast & hotel check-ins.",
+                    "input_type": "date_range",
+                    "options": [],
+                }
+            )
+        if not origin_val:
+            missing_q.append(
+                {
+                    "key": "origin",
+                    "question": "Which city or railway station are all travellers starting from?",
+                    "reason": "Required to search inbound/return trains & calculate corridor expenses.",
+                    "input_type": "text",
+                    "options": ["Hyderabad", "Bengaluru", "Chennai", "Pune"],
+                }
+            )
+        if budget_pp is not None:
+            missing_q.append(
+                {
+                    "key": "budget_includes_return",
+                    "question": f"Is ₹{int(budget_pp):,}/person inclusive of return rail/flight transport from {origin_val or 'your origin'}?",
+                    "reason": "Determines remaining daily stay & local sightseeing headroom.",
+                    "input_type": "choice",
+                    "options": ["Yes, inclusive of return transit", "No, local trip budget only"],
+                }
+            )
+        if not stay_val:
+            missing_q.append(
+                {
+                    "key": "accommodation_preference",
+                    "question": "Do you prefer budget hostels, central homestays/boutique stays, or comfortable resorts?",
+                    "reason": "Shapes nightly stay allocation vs local sightseeing commute savings.",
+                    "input_type": "choice",
+                    "options": ["budget", "balanced", "comfort"],
+                }
+            )
+        if len(clean_dests) >= 3:
+            missing_q.append(
+                {
+                    "key": "pace_priority",
+                    "question": f"Covering {', '.join(clean_dests)} in {total_days} days adds intercity transfers. Prefer all {len(clean_dests)} stops or fewer transfers?",
+                    "reason": "Lets TripMind tailor Option A (Full Circuit) vs Option B (Focused 2-Stop Exploration).",
+                    "input_type": "choice",
+                    "options": [
+                        f"Cover all {len(clean_dests)} stops (Balanced)",
+                        "Fewer transfers, deeper stay (Relaxed)",
+                    ],
+                }
+            )
+
+        summary_bits = [
+            f"{origin_val or 'Origin needed'} → {' → '.join(clean_dests) if clean_dests else 'Destination needed'}",
+            f"{total_days} days",
+            f"{travellers_val or 2} travellers ({party_type_val})",
+        ]
+        if budget_pp:
+            summary_bits.append(f"₹{int(budget_pp):,}/person")
+        if transport_val:
+            summary_bits.append(transport_val)
+
+        return {
+            "prompt": raw,
+            "summary": " · ".join(summary_bits),
+            "extracted": {
+                "origin": origin_val,
+                "destinations": stops_out,
+                "trip_mode": "multi" if len(stops_out) >= 2 else "single",
+                "days": days_val,
+                "effective_days": total_days,
+                "travellers_count": travellers_val,
+                "party_type": party_type_val,
+                "budget_per_person": budget_pp,
+                "transportation_preference": transport_val,
+                "accommodation_preference": stay_val,
+                "interests": interests_out,
+                "travel_pace": pace_val,
+                "start_date": start_dt,
+                "return_date": end_dt,
+            },
+            "known_from_twin": known_twin,
+            "missing_questions": missing_q[:4],
+        }
 
 
 multi_destination_service = MultiDestinationService()

@@ -286,7 +286,7 @@ function MapContent() {
               }}
             >
               {trips.length === 0 ? (
-                <option value="">Sample Route Preview (Sign in &amp; create a trip for live map)</option>
+                <option value="">Interactive Route Preview (Sign in &amp; create a trip to map your itinerary)</option>
               ) : (
                 trips.map((t) => (
                   <option key={t.id} value={String(t.id)}>

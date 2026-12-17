@@ -25,6 +25,7 @@ import {
   PlannerStopDraft,
   RoutePreviewResponse,
 } from "@/components/MultiDestinationBuilder";
+import { NearbySpotsCostExplorer } from "@/components/NearbySpotsCostExplorer";
 import {
   Badge,
   Button,
@@ -42,13 +43,19 @@ import { apiRequest, getToken } from "@/lib/api";
 import { getDestinationImage } from "@/lib/imagery";
 import {
   dedupeTripsForSelector,
+  MAX_TRAVEL_DATE,
+  MIN_FALLBACK_TRAVEL_DATE,
   formatINR,
+  formatProviderSourceLabel,
   formatScheduleRange,
   formatServiceCode,
   formatStopsOrTransfers,
   formatTimeWithDay,
   formatTripOptionLabel,
+  getTodayIsoDate,
   pluralize,
+  validateDateRange,
+  validateIsoDate,
 } from "@/lib/utils";
 
 const INTEREST_OPTIONS = [
@@ -245,6 +252,8 @@ interface StayOption {
   accommodation_type: string;
   price_per_night: number;
   total_estimated_stay_cost: number;
+  additional_local_transport_cost?: number;
+  effective_accommodation_cost?: number;
   nights: number;
   rooms: number;
   rating: number;
@@ -331,16 +340,24 @@ interface GeneratedTrip {
 }
 
 function addCalendarDays(dateStr: string, offsetDays: number): string {
+  const m = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return "";
+  const year = Number(m[1]);
+  if (year < 2025 || year > 2035) return "";
   const d = new Date(`${dateStr}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return dateStr;
+  if (Number.isNaN(d.getTime())) return "";
   d.setUTCDate(d.getUTCDate() + offsetDays);
   return d.toISOString().slice(0, 10);
 }
 
 function computeInclusiveDays(start: string, end: string): number {
+  if (!start || !end) return 0;
+  if (validateIsoDate(start, { allowPast: true }) || validateIsoDate(end, { allowPast: true })) {
+    return 0;
+  }
   const s = new Date(`${start}T00:00:00Z`);
   const e = new Date(`${end}T00:00:00Z`);
-  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 5;
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 0;
   const diff = Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
   return Math.min(21, Math.max(1, diff));
 }
@@ -360,15 +377,19 @@ function PlannerContent() {
   ]);
   const [returnToOrigin, setReturnToOrigin] = useState(true);
   const [routePreview, setRoutePreview] = useState<RoutePreviewResponse | null>(null);
-  const [startDate, setStartDate] = useState("2027-01-15");
-  const [returnDate, setReturnDate] = useState("2027-01-19");
+  const [startDate, setStartDate] = useState("");
+  const [returnDate, setReturnDate] = useState("");
   const [adultsInput, setAdultsInput] = useState("2");
   const [childrenInput, setChildrenInput] = useState("0");
   const [budgetInput, setBudgetInput] = useState("15000");
 
   const multiTotalDays = multiStops.reduce((acc, s) => acc + Math.max(1, Number(s.days || 1)), 0);
   const singleDays = computeInclusiveDays(startDate, returnDate);
-  const days = tripMode === "multi" && multiStops.length >= 2 ? multiTotalDays : singleDays;
+  const days = tripMode === "multi" && multiStops.length >= 2 ? multiTotalDays : singleDays || 3;
+  const hasValidDates =
+    tripMode === "multi" && multiStops.length >= 2
+      ? Boolean(startDate)
+      : Boolean(startDate && returnDate && singleDays >= 1);
   const activePrimaryDestination =
     tripMode === "multi" && multiStops.length >= 1
       ? multiStops[0].destination.trim() || destination
@@ -401,6 +422,7 @@ function PlannerContent() {
     attractions: Array<{ name: string; category: string; description?: string; cost_inr?: number }>;
     restaurants: Array<{ name: string; cuisine?: string }>;
   } | null>(null);
+  const [includedSpots, setIncludedSpots] = useState<string[]>([]);
   const [useHindsight, setUseHindsight] = useState(true);
   const [currentInstruction, setCurrentInstruction] = useState("");
 
@@ -430,6 +452,18 @@ function PlannerContent() {
   const [toast, setToast] = useState<string | null>(null);
   const [generatedTrip, setGeneratedTrip] = useState<GeneratedTrip | null>(null);
   const [selectingTier, setSelectingTier] = useState<string | null>(null);
+  const [minTravelDate, setMinTravelDate] = useState(MIN_FALLBACK_TRAVEL_DATE);
+
+  useEffect(() => {
+    setMinTravelDate(getTodayIsoDate());
+  }, []);
+
+  const step1DateError =
+    startDate || (tripMode === "single" ? returnDate : "")
+      ? validateDateRange(startDate, tripMode === "multi" ? undefined : returnDate, {
+          requireEnd: false,
+        })
+      : null;
 
   // Contextual What-If Scenario Lab state (consolidated into PLAN)
   const [plannerTool, setPlannerTool] = useState<"compose" | "what-if">(() =>
@@ -522,15 +556,33 @@ function PlannerContent() {
     const daysParam = searchParams.get("days");
     const paceParam = searchParams.get("pace");
     const tierParam = searchParams.get("tier");
+    const spotsParam = searchParams.get("spots");
+    const hubParam = searchParams.get("hub");
 
     if (destParam) setDestination(destParam);
     if (originParam) setOrigin(originParam);
+    if (spotsParam) {
+      const parsedSpots = spotsParam
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parsedSpots.length > 0) setIncludedSpots(parsedSpots);
+    }
+    if (hubParam && destParam) {
+      const baseDays = Math.max(1, Math.min(4, Number(daysParam || 2)));
+      const effectiveTier =
+        tierParam && ["budget", "balanced", "comfort"].includes(tierParam) ? tierParam : "balanced";
+      setMultiStops([
+        { id: `s1-${Date.now()}`, destination: destParam, days: baseDays, stay_preference: effectiveTier },
+        { id: `s2-${Date.now()}`, destination: hubParam, days: 2, stay_preference: effectiveTier },
+      ]);
+      setTripMode("multi");
+    }
     if (dateParam) setStartDate(dateParam);
     if (travParam) setAdultsInput(String(Math.max(1, Number(travParam) || 2)));
-    if (daysParam || dateParam) {
-      const effectiveStart = dateParam || "2027-01-15";
-      const targetDays = daysParam ? Math.min(21, Math.max(1, Number(daysParam) || 5)) : 5;
-      setReturnDate(addCalendarDays(effectiveStart, targetDays - 1));
+    if (dateParam && daysParam) {
+      const targetDays = Math.min(21, Math.max(1, Number(daysParam) || 1));
+      setReturnDate(addCalendarDays(dateParam, targetDays - 1));
     }
     if (paceParam && ["relaxed", "moderate", "packed"].includes(paceParam)) {
       setTravelPace(paceParam);
@@ -608,15 +660,43 @@ function PlannerContent() {
     );
   };
 
+  const toggleIncludedSpot = (spotName: string) => {
+    setIncludedSpots((prev) =>
+      prev.some((s) => s.toLowerCase() === spotName.toLowerCase())
+        ? prev.filter((s) => s.toLowerCase() !== spotName.toLowerCase())
+        : [...prev, spotName]
+    );
+  };
+
+  const handleAddHubFromExplorer = (hubName: string, extraDays: number) => {
+    const firstDest = destination.trim() || "Ooty";
+    setMultiStops([
+      {
+        id: `s1-${Date.now()}`,
+        destination: firstDest,
+        days: Math.max(1, Math.min(5, singleDays)),
+        stay_preference: stayPref,
+      },
+      {
+        id: `s2-${Date.now()}`,
+        destination: hubName,
+        days: Math.max(1, extraDays || 1),
+        stay_preference: stayPref,
+      },
+    ]);
+    setTripMode("multi");
+    setToast(`Added en-route/nearby stop "${hubName}" to build a connected multi-destination circuit.`);
+  };
+
   const handleDiscoverAccommodations = async () => {
     try {
       const checkIn = startDate;
+      if (validateIsoDate(checkIn)) return;
       let checkOut = returnDate;
-      if (!checkOut || checkOut <= checkIn) {
-        const dt = new Date(checkIn);
-        dt.setDate(dt.getDate() + Math.max(1, days - 1));
-        checkOut = dt.toISOString().slice(0, 10);
+      if (!checkOut || checkOut <= checkIn || validateIsoDate(checkOut)) {
+        checkOut = addCalendarDays(checkIn, Math.max(1, days - 1));
       }
+      if (!checkOut) return;
       const res = await apiRequest<AccommodationDiscoveryResponse>("/api/accommodations/search", {
         method: "POST",
         auth: Boolean(getToken()),
@@ -673,7 +753,47 @@ function PlannerContent() {
           .map((m) => (m === "train" ? "Trains" : m === "flight" ? "Flights" : "Buses"))
           .join(" & ");
 
+  const validateDatesOrSetError = (): boolean => {
+    if (origin.trim().length < 2) {
+      setError("Please enter a valid origin city, station, or airport (at least 2 characters).");
+      setStep(1);
+      return false;
+    }
+    if (tripMode === "multi") {
+      if (multiStops.length < 2) {
+        setError("Please add at least 2 destinations for a multi-stop circuit.");
+        setStep(1);
+        return false;
+      }
+      if (multiStops.some((s) => s.destination.trim().length < 2)) {
+        setError("Each multi-destination stop must be at least 2 characters.");
+        setStep(1);
+        return false;
+      }
+      const multiDateErr = validateIsoDate(startDate, { label: "Departure date" });
+      if (multiDateErr) {
+        setError(multiDateErr);
+        setStep(1);
+        return false;
+      }
+      return true;
+    }
+    if (destination.trim().length < 2) {
+      setError("Please enter a valid destination (at least 2 characters).");
+      setStep(1);
+      return false;
+    }
+    const singleDateErr = validateDateRange(startDate, returnDate, { requireEnd: true, maxDays: 21 });
+    if (singleDateErr) {
+      setError(singleDateErr);
+      setStep(1);
+      return false;
+    }
+    return true;
+  };
+
   const handleDiscoverAndRecommend = async () => {
+    if (!validateDatesOrSetError()) return;
     setDiscovering(true);
     setError(null);
     setToast(null);
@@ -816,6 +936,7 @@ function PlannerContent() {
 
   const handleGenerate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (!validateDatesOrSetError()) return;
     if (generateInFlightRef.current) return;
     generateInFlightRef.current = true;
     setLoading(true);
@@ -857,6 +978,7 @@ function PlannerContent() {
           selected_transport_option: selectedOption || null,
           selected_accommodation_option: selectedStay || null,
           recommendations_snapshot: discoveryResult?.recommendations || null,
+          included_spots: includedSpots,
         }),
       });
       setGeneratedTrip(trip);
@@ -1222,7 +1344,10 @@ function PlannerContent() {
                         </div>
                         <Input
                           value={destination}
-                          onChange={(e) => setDestination(e.target.value)}
+                          onChange={(e) => {
+                            setDestination(e.target.value);
+                            setIncludedSpots([]);
+                          }}
                           required
                         />
                       </div>
@@ -1233,7 +1358,10 @@ function PlannerContent() {
                         <button
                           key={d}
                           type="button"
-                          onClick={() => setDestination(d)}
+                          onClick={() => {
+                            setDestination(d);
+                            setIncludedSpots([]);
+                          }}
                           className={`px-3 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
                             destination.toLowerCase() === d.toLowerCase()
                               ? "bg-[#30251F] text-[#F8F4EA] border-[#30251F]"
@@ -1253,12 +1381,19 @@ function PlannerContent() {
                           </label>
                           <Input
                             type="date"
+                            min={minTravelDate}
+                            max={MAX_TRAVEL_DATE}
                             value={startDate}
                             onChange={(e) => {
                               const nextStart = e.target.value;
                               setStartDate(nextStart);
-                              if (nextStart) {
-                                setReturnDate(addCalendarDays(nextStart, days - 1));
+                              setError(null);
+                              if (!nextStart || validateIsoDate(nextStart)) return;
+                              if (returnDate && returnDate < nextStart) {
+                                setReturnDate(nextStart);
+                              } else if (returnDate) {
+                                const maxRet = addCalendarDays(nextStart, 20);
+                                if (maxRet && returnDate > maxRet) setReturnDate(maxRet);
                               }
                             }}
                             required
@@ -1270,32 +1405,69 @@ function PlannerContent() {
                           </label>
                           <Input
                             type="date"
-                            min={startDate}
-                            max={addCalendarDays(startDate, 20)}
+                            min={startDate && !validateIsoDate(startDate, { allowPast: true }) ? startDate : minTravelDate}
+                            max={
+                              startDate && !validateIsoDate(startDate, { allowPast: true })
+                                ? addCalendarDays(startDate, 20) || MAX_TRAVEL_DATE
+                                : MAX_TRAVEL_DATE
+                            }
                             value={returnDate}
                             onChange={(e) => {
                               const nextRet = e.target.value;
-                              if (!nextRet) return;
-                              if (nextRet < startDate) {
-                                setReturnDate(startDate);
-                              } else {
-                                const maxRet = addCalendarDays(startDate, 20);
-                                setReturnDate(nextRet > maxRet ? maxRet : nextRet);
+                              setError(null);
+                              if (!nextRet) {
+                                setReturnDate("");
+                                return;
                               }
+                              setReturnDate(nextRet);
                             }}
                             required
                           />
                         </div>
                       </div>
+                      {step1DateError && (
+                        <p role="alert" className="text-xs font-medium text-[#8F4133]">
+                          {step1DateError}
+                        </p>
+                      )}
                       <p className="text-xs text-[#75675A] tabular-nums">
-                        Itinerary length:{" "}
-                        <strong className="text-[#30251F]">
-                          {pluralize(days, "day")}
-                          {days > 1 ? ` · ${pluralize(days - 1, "night")}` : ""}
-                        </strong>{" "}
-                        (computed automatically from your travel dates)
+                        {singleDays > 0 ? (
+                          <>
+                            Itinerary length:{" "}
+                            <strong className="text-[#30251F]">
+                              {pluralize(singleDays, "day")}
+                              {singleDays > 1 ? ` · ${pluralize(singleDays - 1, "night")}` : ""}
+                            </strong>{" "}
+                            (computed automatically from your travel dates)
+                          </>
+                        ) : (
+                          "Select departure and return dates above to calculate your itinerary duration."
+                        )}
                       </p>
                     </div>
+
+                    <NearbySpotsCostExplorer
+                      origin={origin}
+                      destination={destination}
+                      travellersCount={totalTravellers}
+                      days={singleDays > 0 ? singleDays : 3}
+                      accommodationPreference={stayPref}
+                      interests={interests}
+                      baseTransportCost={selectedOption?.total_fare ?? null}
+                      baseTripCost={
+                        selectedOption?.total_fare || selectedStay?.total_estimated_stay_cost
+                          ? (selectedOption?.total_fare || 0) +
+                            (selectedStay?.total_estimated_stay_cost || 0)
+                          : null
+                      }
+                      budgetCap={totalBudgetCap}
+                      selectedSpots={includedSpots}
+                      onToggleSpot={toggleIncludedSpot}
+                      onAddHubToCircuit={handleAddHubFromExplorer}
+                      baselineLabel={
+                        selectedOption ? "Selected Route + Stay Baseline" : "Estimated Base Trip"
+                      }
+                    />
                   </>
                 ) : (
                   <div className="space-y-5">
@@ -1317,8 +1489,13 @@ function PlannerContent() {
                         </label>
                         <Input
                           type="date"
+                          min={minTravelDate}
+                          max={MAX_TRAVEL_DATE}
                           value={startDate}
-                          onChange={(e) => setStartDate(e.target.value)}
+                          onChange={(e) => {
+                            setStartDate(e.target.value);
+                            setError(null);
+                          }}
                           required
                         />
                       </div>
@@ -1327,11 +1504,20 @@ function PlannerContent() {
                           Circuit End Date
                         </label>
                         <div className="h-11 px-3.5 rounded-xl bg-[#F1EBDD] border border-[#D5C5AA] flex items-center justify-between text-xs text-[#30251F] tabular-nums">
-                          <span>{addCalendarDays(startDate, Math.max(0, days - 1))}</span>
+                          <span className={startDate && !step1DateError ? "text-[#30251F]" : "text-[#75675A]"}>
+                            {startDate && !step1DateError
+                              ? addCalendarDays(startDate, Math.max(0, days - 1))
+                              : "Select departure date"}
+                          </span>
                           <Badge variant="bronze">{days}D total</Badge>
                         </div>
                       </div>
                     </div>
+                    {step1DateError && (
+                      <p role="alert" className="text-xs font-medium text-[#8F4133]">
+                        {step1DateError}
+                      </p>
+                    )}
 
                     <MultiDestinationBuilder
                       origin={origin}
@@ -1666,7 +1852,8 @@ function PlannerContent() {
                     </span>
                     <p className="font-medium text-[#30251F] text-sm mt-0.5">
                       {origin} → {activeRouteLabel}
-                      {tripMode === "multi" && returnToOrigin ? ` → ${origin}` : ""} · {startDate}
+                      {tripMode === "multi" && returnToOrigin ? ` → ${origin}` : ""} ·{" "}
+                      {hasValidDates ? startDate : "Dates not selected"}
                     </p>
                     {tripMode === "multi" && routePreview && (
                       <p className="text-[11px] text-[#75675A] mt-0.5">
@@ -1719,7 +1906,7 @@ function PlannerContent() {
                       </p>
                     </div>
                     <Badge variant={selectedOption.is_live ? "olive" : "amber"}>
-                      {selectedOption.is_live ? "Live" : "Demo"}
+                      {selectedOption.is_live ? "Live" : "Scheduled"}
                     </Badge>
                   </div>
                 )}
@@ -1849,6 +2036,8 @@ function PlannerContent() {
               </div>
             )}
 
+            {(step === 1 || step === 2) && error && <StatusNotice type="error" message={error} />}
+
             {/* Step Footer */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-5 border-t border-[#E6DDCF]">
               {step > 1 ? (
@@ -1871,7 +2060,32 @@ function PlannerContent() {
                       {discovering ? "Researching..." : `Discover ${activeResearchLabel} →`}
                     </Button>
                   )}
-                  <Button type="button" variant="primary" onClick={() => setStep((s) => s + 1)}>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => {
+                      if (step === 1 && !validateDatesOrSetError()) return;
+                      if (step === 2) {
+                        const rawAdults = parseInt(adultsInput, 10);
+                        const rawChildren = parseInt(childrenInput || "0", 10);
+                        const rawBudget = parseInt(budgetInput, 10);
+                        if (Number.isNaN(rawAdults) || rawAdults < 1 || rawAdults > 9) {
+                          setError("Adults must be between 1 and 9.");
+                          return;
+                        }
+                        if (Number.isNaN(rawChildren) || rawChildren < 0 || rawChildren > 8) {
+                          setError("Children must be between 0 and 8.");
+                          return;
+                        }
+                        if (Number.isNaN(rawBudget) || rawBudget < 1000) {
+                          setError("Budget per person must be at least ₹1,000.");
+                          return;
+                        }
+                      }
+                      setError(null);
+                      setStep((s) => s + 1);
+                    }}
+                  >
                     Continue <ArrowRight className="h-4 w-4" />
                   </Button>
                 </div>
@@ -1905,11 +2119,15 @@ function PlannerContent() {
               <div className="flex justify-between py-2 border-b border-[#FFFCF5]/12">
                 <span className="text-[#D7CBBF]">Dates</span>
                 <span className="font-medium text-[#FFFCF5]">
-                  {startDate} →{" "}
                   {tripMode === "multi" && multiStops.length >= 2
-                    ? addCalendarDays(startDate, Math.max(0, days - 1))
-                    : returnDate}{" "}
-                  ({pluralize(days, "day")})
+                    ? startDate
+                      ? `${startDate} → ${addCalendarDays(startDate, Math.max(0, days - 1))} (${pluralize(days, "day")})`
+                      : `Select departure (${pluralize(days, "day")})`
+                    : startDate && returnDate
+                    ? `${startDate} → ${returnDate} (${pluralize(singleDays, "day")})`
+                    : startDate
+                    ? `${startDate} → Select return`
+                    : "Dates not selected"}
                 </span>
               </div>
               {tripMode === "multi" && routePreview && (
@@ -1964,17 +2182,17 @@ function PlannerContent() {
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {discoveryResult.bus_meta?.included !== false && (discoveryResult.buses?.length || 0) > 0 && (
                 <Badge variant={discoveryResult.bus_meta?.is_live ? "olive" : "amber"}>
-                  Bus: {discoveryResult.bus_meta?.data_source || "demo"}
+                  Bus: {formatProviderSourceLabel(discoveryResult.bus_meta?.data_source, "Published Corridor")}
                 </Badge>
               )}
               {discoveryResult.rail_meta?.included !== false && (
                 <Badge variant={discoveryResult.rail_meta?.is_live ? "olive" : "amber"}>
-                  Rail: {discoveryResult.rail_meta?.data_source || "demo"}
+                  Rail: {formatProviderSourceLabel(discoveryResult.rail_meta?.data_source, "Published Schedule")}
                 </Badge>
               )}
               {discoveryResult.flight_meta?.included !== false && (
                 <Badge variant={discoveryResult.flight_meta?.is_live ? "olive" : "amber"}>
-                  Flights: {discoveryResult.flight_meta?.data_source || "demo"}
+                  Flights: {formatProviderSourceLabel(discoveryResult.flight_meta?.data_source, "Published Schedule")}
                 </Badge>
               )}
               {discoveryResult.last_updated && (
@@ -1999,7 +2217,7 @@ function PlannerContent() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge variant={discoveryResult.hindsight_error ? "amber" : "olive"}>
-                    {discoveryResult.hindsight_status || "demo_memory"}
+                    {formatProviderSourceLabel(discoveryResult.hindsight_status, "Local Memory")}
                   </Badge>
                   {discoveryResult.personalisation_comparison?.ranking_changed && (
                     <Badge variant="espresso">Ranking Personalised</Badge>
@@ -2062,7 +2280,7 @@ function PlannerContent() {
                         {opt.mode}
                       </Badge>
                       <Badge variant={opt.is_live ? "olive" : "amber"}>
-                        {opt.is_live ? "Live Provider" : "Demo Mode"}
+                        {opt.is_live ? "Live Provider" : "Scheduled"}
                       </Badge>
                     </div>
                     <h3 className="type-card-heading text-[#30251F] mt-2">
@@ -2522,7 +2740,7 @@ function PlannerContent() {
               </div>
               {accomResult && (
                 <Badge variant={accomResult.is_live ? "olive" : "amber"}>
-                  {accomResult.is_live ? "Live Hotel Provider" : "Estimated / Demo Rates"}
+                  {accomResult.is_live ? "Live Hotel Provider" : "Estimated Rates"}
                 </Badge>
               )}
             </CardHeader>
@@ -2612,12 +2830,21 @@ function PlannerContent() {
                             <span className="text-xs font-sans text-[#75675A]">/night</span>
                           </p>
                           <p className="text-[#75675A]">
-                            Est. total ({st.nights}N × {st.rooms}R):{" "}
+                            Est. room ({st.nights}N × {st.rooms}R):{" "}
                             <strong className="text-[#30251F]">
                               {formatINR(st.total_estimated_stay_cost)}
                             </strong>{" "}
                             · {st.distance_from_attractions_km} km from attractions
                           </p>
+                          {st.effective_accommodation_cost !== undefined && (
+                            <p className="text-[11px] font-semibold text-[#5B6647] tabular-nums">
+                              Effective Stay Cost: {formatINR(st.effective_accommodation_cost)} (
+                              {st.additional_local_transport_cost && st.additional_local_transport_cost > 0
+                                ? `includes +${formatINR(st.additional_local_transport_cost)} est. daily rides`
+                                : "central walkable — ₹0 local cab surcharge"}
+                              )
+                            </p>
+                          )}
                           <div className="flex flex-wrap gap-1 pt-1">
                             {st.amenities.slice(0, 4).map((am) => (
                               <span
@@ -2701,6 +2928,38 @@ function PlannerContent() {
                 )}
               </CardContent>
             </Card>
+          )}
+
+          {tripMode === "single" && (
+            <NearbySpotsCostExplorer
+              origin={origin}
+              destination={destination}
+              travellersCount={totalTravellers}
+              days={singleDays > 0 ? singleDays : 3}
+              accommodationPreference={stayPref}
+              interests={interests}
+              baseTransportCost={
+                selectedOption?.total_fare ??
+                discoveryResult.recommendations?.best_overall?.option?.total_fare ??
+                null
+              }
+              baseTripCost={
+                selectedOption?.total_fare || selectedStay?.total_estimated_stay_cost
+                  ? (selectedOption?.total_fare ||
+                      discoveryResult.recommendations?.best_overall?.option?.total_fare ||
+                      0) + (selectedStay?.total_estimated_stay_cost || 0)
+                  : null
+              }
+              budgetCap={totalBudgetCap}
+              selectedSpots={includedSpots}
+              onToggleSpot={toggleIncludedSpot}
+              onAddHubToCircuit={handleAddHubFromExplorer}
+              baselineLabel={
+                selectedOption
+                  ? "Selected Transport + Stay"
+                  : "Best Overall Corridor Baseline"
+              }
+            />
           )}
         </div>
       )}
@@ -2824,7 +3083,7 @@ function PlannerContent() {
                             </div>
                           )}
                         <p className="text-[11px] uppercase tracking-[0.14em] text-[#75675A]">
-                          Sample Schedule
+                          Itinerary Highlights
                         </p>
                         {v.itinerary_items.slice(0, 4).map((item, idx) => (
                           <p key={idx} className="text-[#30251F] truncate tabular-nums">

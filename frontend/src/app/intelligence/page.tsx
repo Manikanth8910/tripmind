@@ -7,7 +7,6 @@ import {
   ArrowRight,
   CheckCircle2,
   Edit3,
-  Play,
   Plus,
   Search,
   Sparkles,
@@ -28,7 +27,7 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { apiRequest } from "@/lib/api";
-import { formatINR } from "@/lib/utils";
+import { formatINR, formatProviderSourceLabel } from "@/lib/utils";
 
 interface MemoryRecordItem {
   id: number;
@@ -168,30 +167,12 @@ interface PersonalisationComparison {
   } | null;
 }
 
-interface Phase2CycleResult {
-  cycle: string;
-  journey_1: {
-    route: string;
-    selected_train?: { train_name?: string; total_fare?: number; duration_label?: string };
-    retained_selection?: { content?: string; source_mode?: string };
-    retained_feedback?: { content?: string; source_mode?: string };
-  };
-  journey_2: {
-    route: string;
-    hindsight_status: string;
-    personalisation_comparison?: PersonalisationComparison["comparison"];
-  };
-  reflection: { synthesis?: string; patterns?: string[] };
-}
-
 function IntelligenceContent() {
   const searchParams = useSearchParams();
   const isMemoryView = searchParams.get("view") === "memory";
 
   const [insights, setInsights] = useState<InsightsResponse | null>(null);
   const [liveComp, setLiveComp] = useState<PersonalisationComparison | null>(null);
-  const [phase2Demo, setPhase2Demo] = useState<Phase2CycleResult | null>(null);
-  const [demoLoading, setDemoLoading] = useState(false);
 
   // Retain / Recall / Reflect workbench
   const [retainText, setRetainText] = useState("");
@@ -221,11 +202,9 @@ function IntelligenceContent() {
       import_count: number;
     }>
   >([]);
-  const [shareTitle, setShareTitle] = useState("Verified Homestay & Scenic Local Circuit");
-  const [shareDest, setShareDest] = useState("Ooty");
-  const [shareTips, setShareTips] = useState(
-    "Central boutique stays near Gardens cut local cab spending; visit viewpoints before 9 AM."
-  );
+  const [shareTitle, setShareTitle] = useState("");
+  const [shareDest, setShareDest] = useState("");
+  const [shareTips, setShareTips] = useState("");
   const [importCode, setImportCode] = useState("");
 
   // Inferred trait correction inline editor
@@ -255,26 +234,6 @@ function IntelligenceContent() {
   useEffect(() => {
     loadInsights();
   }, [loadInsights]);
-
-  const handleRunPhase2Cycle = async () => {
-    setDemoLoading(true);
-    setError(null);
-    setToast(null);
-    try {
-      const d = new Date(Date.now() + 21 * 86400000).toISOString().slice(0, 10);
-      const res = await apiRequest<Phase2CycleResult>(
-        `/api/memory/demo/phase2-cycle?journey_date=${d}`,
-        { method: "POST" }
-      );
-      setPhase2Demo(res);
-      setToast("Phase 2 learning cycle completed (Mysore experience retained → Goa personalised).");
-      await loadInsights();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Phase 2 cycle execution failed.");
-    } finally {
-      setDemoLoading(false);
-    }
-  };
 
   const handleTraitAction = async (
     traitKey: string,
@@ -433,7 +392,7 @@ function IntelligenceContent() {
               ? `Hindsight Cloud Connected${insights.status.api_version ? ` (v${insights.status.api_version})` : ""}`
               : insights.status.last_error
                 ? "Hindsight Cloud Unreachable — Honest Local Fallback Active"
-                : "Structured Local Demo Memory Mode"
+                : "Personal Travel Memory Active"
           }
           message={insights.status.notice}
         />
@@ -652,14 +611,14 @@ function IntelligenceContent() {
                     Without vs With Hindsight Personalisation
                   </h3>
                   <p className="text-xs text-[#75675A] mt-1">
-                    Authentic ranking comparison using your real retrieved options and Hindsight
-                    memory bank — zero fabricated improvements.
+                    Ranking comparison using your real retrieved options and Hindsight memory bank.
                   </p>
                 </div>
-                <Button variant="primary" onClick={handleRunPhase2Cycle} disabled={demoLoading}>
-                  <Play className="h-3.5 w-3.5" />
-                  {demoLoading ? "Running Cycle..." : "Run Mysore → Goa Cycle"}
-                </Button>
+                <Link href="/planner">
+                  <Button variant="outline" size="sm">
+                    Search in Planner <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
+                </Link>
               </CardHeader>
 
               <CardContent className="pt-6 space-y-5 text-xs">
@@ -747,39 +706,12 @@ function IntelligenceContent() {
                 ) : (
                   <div className="rounded-2xl border border-dashed border-[#E6DDCF] bg-[#F8F4EA]/60 p-6 text-center space-y-2">
                     <p className="font-editorial text-xl text-[#30251F]">
-                      Run a Journey Search or Execute the Phase 2 Learning Cycle
+                      Run a Journey Search to Compare Personalisation
                     </p>
                     <p className="text-[#75675A] max-w-md mx-auto">
-                      Click &ldquo;Run Mysore → Goa Cycle&rdquo; to retain a real Hyderabad → Mysore
-                      affordable train choice + feedback, then recall and personalise live Hyderabad →
-                      Goa recommendations.
+                      Search routes in the AI Trip Planner to see how your Hindsight memory bank
+                      adapts ranking scores beyond the standard baseline.
                     </p>
-                  </div>
-                )}
-
-                {phase2Demo && (
-                  <div className="p-4 rounded-2xl bg-[#30251F] text-[#F8F4EA] space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] uppercase tracking-[0.16em] text-[#D8B491]">
-                        {phase2Demo.cycle}
-                      </span>
-                      <Badge variant="olive">{phase2Demo.journey_2.hindsight_status}</Badge>
-                    </div>
-                    <p>
-                      <strong>Journey 1 ({phase2Demo.journey_1.route}):</strong> Selected{" "}
-                      {phase2Demo.journey_1.selected_train?.train_name || "rail option"} (
-                      {formatINR(phase2Demo.journey_1.selected_train?.total_fare || 0)}) &amp;
-                      retained positive feedback.
-                    </p>
-                    <p>
-                      <strong>Journey 2 ({phase2Demo.journey_2.route}):</strong>{" "}
-                      {phase2Demo.journey_2.personalisation_comparison?.explanation}
-                    </p>
-                    {phase2Demo.reflection?.synthesis && (
-                      <p className="text-[#E6DDCF] pt-1 border-t border-[#4B3D35]">
-                        <strong>REFLECT Synthesis:</strong> {phase2Demo.reflection.synthesis}
-                      </p>
-                    )}
                   </div>
                 )}
 
@@ -952,7 +884,7 @@ function IntelligenceContent() {
                           {Math.round((m.confidence_score ?? 0.85) * 100)}%{" "}
                           {m.confidence_type}
                         </Badge>
-                        <Badge variant="bronze">{m.source_mode}</Badge>
+                        <Badge variant="bronze">{formatProviderSourceLabel(m.source_mode)}</Badge>
                       </div>
                       <p className="text-[#30251F] leading-relaxed">{m.content}</p>
                       <p className="text-[11px] text-[#75675A]">
@@ -996,7 +928,7 @@ function IntelligenceContent() {
                         <Badge variant="espresso">{item.event_type}</Badge>
                         <span className="text-[11px] text-[#75675A]">
                           {item.created_at ? new Date(item.created_at).toLocaleDateString() : ""} ·{" "}
-                          {item.source_mode}
+                          {formatProviderSourceLabel(item.source_mode)}
                         </span>
                       </div>
                       <p className="font-medium text-[#30251F]">{item.title}</p>

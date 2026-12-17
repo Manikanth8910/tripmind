@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.agents.disruption_agent import disruption_agent
@@ -6,9 +7,19 @@ from app.agents.impact_agent import impact_agent
 from app.agents.orchestrator import orchestrator
 from app.api.deps import get_current_user, get_owned_trip
 from app.core.database import get_db
-from app.models.db_models import Disruption, Expense, RecoveryPlan, Trip, User
-from app.schemas.schemas import DisruptionCreateRequest
+from app.models.db_models import Disruption, Expense, RecoveryPlan, TicketBooking, Trip, User
+from app.schemas.schemas import (
+    DisruptionCreateRequest,
+    TicketBookingCreateRequest,
+    TicketDelaySignalRequest,
+)
 from app.services.hindsight_service import hindsight_service
+from app.services.ticket_monitor_service import (
+    apply_delay_signal,
+    check_ticket_delays,
+    extract_recommended_ticket_fields,
+    serialize_ticket,
+)
 
 router = APIRouter(tags=["Disruptions & Recovery Centre"])
 
@@ -303,3 +314,148 @@ def select_recovery_plan(
         "disruption": _serialize_disruption(disruption),
         "retained_memory": retained,
     }
+
+
+@router.get("/api/bookings")
+def list_ticket_bookings(
+    trip_id: Optional[int] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    q = db.query(TicketBooking).filter(TicketBooking.user_id == current_user.id)
+    if trip_id is not None:
+        get_owned_trip(db, trip_id, current_user.id)
+        q = q.filter(TicketBooking.trip_id == trip_id)
+    rows = q.order_by(TicketBooking.travel_date.asc(), TicketBooking.created_at.desc()).all()
+    serialized = [serialize_ticket(t) for t in rows]
+    delayed_count = sum(
+        1 for t in serialized if t["booking_status"] in {"delayed", "cancelled"} or t["delay_minutes"] > 0
+    )
+    return {
+        "tickets": serialized,
+        "monitored_count": len(serialized),
+        "delayed_count": delayed_count,
+    }
+
+
+@router.post("/api/trips/{trip_id}/bookings", status_code=status.HTTP_201_CREATED)
+async def create_ticket_booking(
+    trip_id: int,
+    payload: TicketBookingCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    trip = get_owned_trip(db, trip_id, current_user.id)
+    defaults = extract_recommended_ticket_fields(trip, payload.mode) if (
+        payload.use_recommended or not payload.carrier_name.strip()
+    ) else {}
+
+    carrier = payload.carrier_name.strip() or defaults.get("carrier_name", "")
+    if len(carrier) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="Carrier / transport / hotel name is required (at least 2 characters).",
+        )
+
+    travel_date = payload.travel_date or defaults.get("travel_date") or trip.start_date
+    ticket = TicketBooking(
+        user_id=current_user.id,
+        trip_id=trip.id,
+        mode=defaults.get("mode", payload.mode) if payload.use_recommended else payload.mode,
+        carrier_name=carrier,
+        service_number=(payload.service_number.strip() or defaults.get("service_number", "")),
+        booking_ref=payload.booking_ref.strip().upper(),
+        origin_station=(payload.origin_station.strip() or defaults.get("origin_station", trip.origin)),
+        destination_station=(payload.destination_station.strip() or defaults.get("destination_station", trip.destination)),
+        travel_date=travel_date,
+        scheduled_departure=(payload.scheduled_departure.strip() or defaults.get("scheduled_departure", "")),
+        scheduled_arrival=(payload.scheduled_arrival.strip() or defaults.get("scheduled_arrival", "")),
+        seat_or_class=(payload.seat_or_class.strip() or defaults.get("seat_or_class", "")),
+        ticket_cost=float(payload.ticket_cost or defaults.get("ticket_cost") or 0.0),
+        booking_status="confirmed",
+        delay_minutes=0,
+        delay_source="on_schedule",
+        is_simulated_delay=False,
+    )
+    db.add(ticket)
+    db.commit()
+    db.refresh(ticket)
+
+    # Immediately run delay/weather monitoring on this trip's bookings
+    monitor = await check_ticket_delays(db, current_user, trip_id=trip.id)
+    db.refresh(ticket)
+    return {
+        "ticket": serialize_ticket(ticket, trip_title=trip.title),
+        "monitor": monitor,
+    }
+
+
+@router.post("/api/bookings/check-delays")
+async def run_ticket_delay_check(
+    trip_id: Optional[int] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if trip_id is not None:
+        get_owned_trip(db, trip_id, current_user.id)
+    return await check_ticket_delays(db, current_user, trip_id=trip_id)
+
+
+@router.post("/api/bookings/{booking_id}/delay-signal")
+def trigger_ticket_delay_signal(
+    booking_id: int,
+    payload: TicketDelaySignalRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ticket = (
+        db.query(TicketBooking)
+        .filter(TicketBooking.id == booking_id, TicketBooking.user_id == current_user.id)
+        .first()
+    )
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket booking not found.")
+
+    source_tag = "simulated_delay_feed" if payload.is_simulated else "verified_live_delay_feed"
+    res = apply_delay_signal(
+        db,
+        current_user,
+        ticket,
+        status_val=payload.status,
+        delay_minutes=payload.delay_minutes,
+        reason=payload.reason,
+        source=source_tag,
+        is_simulated=payload.is_simulated,
+        affected_day=payload.affected_day,
+    )
+    disruption_serialized = None
+    if res.get("disruption_id"):
+        dis_obj = (
+            db.query(Disruption)
+            .filter(Disruption.id == res["disruption_id"], Disruption.user_id == current_user.id)
+            .first()
+        )
+        if dis_obj:
+            disruption_serialized = _serialize_disruption(dis_obj)
+    return {
+        **res,
+        "disruption": disruption_serialized,
+    }
+
+
+@router.delete("/api/bookings/{booking_id}")
+def delete_ticket_booking(
+    booking_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ticket = (
+        db.query(TicketBooking)
+        .filter(TicketBooking.id == booking_id, TicketBooking.user_id == current_user.id)
+        .first()
+    )
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket booking not found.")
+    db.delete(ticket)
+    db.commit()
+    return {"message": "Ticket booking removed from monitor.", "booking_id": booking_id}

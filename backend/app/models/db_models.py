@@ -26,6 +26,9 @@ class User(Base):
     name = Column(String(255), nullable=False)
     hashed_password = Column(String(255), nullable=False)
     home_city = Column(String(120), default="Hyderabad")
+    auth_provider = Column(String(30), default="local")
+    google_sub = Column(String(255), unique=True, index=True, nullable=True)
+    avatar_url = Column(String(500), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
     profile = relationship(
@@ -167,6 +170,12 @@ class Trip(Base):
     disruptions = relationship("Disruption", back_populates="trip", cascade="all, delete-orphan")
     feedbacks = relationship("TravelFeedback", back_populates="trip", cascade="all, delete-orphan")
     group_trips = relationship("GroupTrip", back_populates="trip", cascade="all, delete-orphan")
+    booked_tickets = relationship(
+        "TicketBooking",
+        back_populates="trip",
+        cascade="all, delete-orphan",
+        order_by="TicketBooking.created_at.desc()",
+    )
 
 
 class ItineraryItem(Base):
@@ -521,4 +530,33 @@ class SharedMemoryBundle(Base):
     import_count = Column(Integer, default=0)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class TicketBooking(Base):
+    __tablename__ = "ticket_bookings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    trip_id = Column(Integer, ForeignKey("trips.id", ondelete="CASCADE"), nullable=True, index=True)
+    mode = Column(String(30), default="train")  # train | flight | bus | hotel
+    carrier_name = Column(String(180), nullable=False)
+    service_number = Column(String(80), default="")
+    booking_ref = Column(String(80), default="")  # PNR or confirmation ID
+    origin_station = Column(String(180), default="")
+    destination_station = Column(String(180), default="")
+    travel_date = Column(String(30), nullable=False)
+    scheduled_departure = Column(String(40), default="")
+    scheduled_arrival = Column(String(40), default="")
+    seat_or_class = Column(String(60), default="")
+    ticket_cost = Column(Float, default=0.0)
+    booking_status = Column(String(30), default="confirmed")  # confirmed | delayed | cancelled
+    delay_minutes = Column(Integer, default=0)
+    delay_reason = Column(Text, default="")
+    delay_source = Column(String(80), default="on_schedule")
+    is_simulated_delay = Column(Boolean, default=False)
+    disruption_id = Column(Integer, ForeignKey("disruptions.id", ondelete="SET NULL"), nullable=True)
+    last_checked_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+    trip = relationship("Trip", back_populates="booked_tickets")
 

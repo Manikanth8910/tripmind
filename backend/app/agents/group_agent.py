@@ -194,6 +194,7 @@ class GroupIntelligenceAgent:
             }
 
         total_group_budget = round(sum(float(m.get("individual_budget", 0)) for m in members), 2)
+        name_lookup = {n.strip().lower(): n for n in names}
         paid_by = {n: 0.0 for n in names}
         fair_share = {n: 0.0 for n in names}
         shared_total = 0.0
@@ -201,25 +202,28 @@ class GroupIntelligenceAgent:
 
         for exp in expenses:
             amt = float(getattr(exp, "amount", 0.0))
-            payer = str(getattr(exp, "paid_by_member", names[0]))
+            raw_payer = str(getattr(exp, "paid_by_member", names[0])).strip()
+            payer = name_lookup.get(raw_payer.lower(), raw_payer)
             split_type = getattr(exp, "split_type", "shared")
-            participants = [p for p in (getattr(exp, "participants", None) or []) if p in paid_by]
+            raw_participants = getattr(exp, "participants", None) or []
+            participants: list[str] = []
+            for p in raw_participants:
+                canon = name_lookup.get(str(p).strip().lower())
+                if canon and canon not in participants:
+                    participants.append(canon)
             if not participants:
                 participants = names if split_type == "shared" else ([payer] if payer in paid_by else [names[0]])
 
             if payer in paid_by:
                 paid_by[payer] += amt
 
+            per_head = amt / max(1, len(participants))
             if split_type == "shared":
                 shared_total += amt
-                per_head = amt / max(1, len(participants))
-                for p in participants:
-                    fair_share[p] += per_head
             else:
                 individual_total += amt
-                per_head = amt / max(1, len(participants))
-                for p in participants:
-                    fair_share[p] += per_head
+            for p in participants:
+                fair_share[p] += per_head
 
         member_balances = []
         debtors: list[list[Any]] = []
@@ -242,25 +246,27 @@ class GroupIntelligenceAgent:
                     "net_balance": net,
                 }
             )
-            if net < -0.5:
-                debtors.append([n, -net])
-            elif net > 0.5:
-                creditors.append([n, net])
+            if net < -0.01:
+                debtors.append([n, round(-net, 2)])
+            elif net > 0.01:
+                creditors.append([n, round(net, 2)])
 
-        # Compute clean minimal settlement transfers
+        # Compute clean minimal settlement transfers (greedy largest-debtor to largest-creditor)
+        debtors.sort(key=lambda x: x[1], reverse=True)
+        creditors.sort(key=lambda x: x[1], reverse=True)
         settlements: list[dict[str, Any]] = []
         i, j = 0, 0
         while i < len(debtors) and j < len(creditors):
             d_name, d_amt = debtors[i]
             c_name, c_amt = creditors[j]
             pay = round(min(d_amt, c_amt), 2)
-            if pay > 0:
+            if pay >= 0.01:
                 settlements.append({"from": d_name, "to": c_name, "amount": pay})
             debtors[i][1] = round(d_amt - pay, 2)
             creditors[j][1] = round(c_amt - pay, 2)
-            if debtors[i][1] <= 0.5:
+            if debtors[i][1] <= 0.01:
                 i += 1
-            if creditors[j][1] <= 0.5:
+            if creditors[j][1] <= 0.01:
                 j += 1
 
         return {

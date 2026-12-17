@@ -14,6 +14,7 @@ import {
   StatusNotice,
 } from "@/components/ui/primitives";
 import { apiRequest } from "@/lib/api";
+import { formatProviderSourceLabel } from "@/lib/utils";
 
 interface DashboardFeed {
   active_disruptions: Array<{
@@ -24,6 +25,19 @@ interface DashboardFeed {
     severity: string;
     status: string;
     is_simulated: boolean;
+  }>;
+  delayed_tickets?: Array<{
+    id: number;
+    trip_id: number | null;
+    carrier_name: string;
+    service_number: string;
+    booking_ref: string;
+    travel_date: string;
+    delay_minutes: number;
+    booking_status: string;
+    delay_reason: string;
+    delay_source: string;
+    disruption_id: number | null;
   }>;
   memory_learning_updates: Array<{
     id: number;
@@ -40,15 +54,33 @@ export default function NotificationsPage() {
   const [integrations, setIntegrations] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const [checkingDelays, setCheckingDelays] = useState(false);
+
+  const loadFeed = () => {
     apiRequest<DashboardFeed>("/api/dashboard")
       .then(setFeed)
       .catch((err) => setError(err instanceof Error ? err.message : "Could not load alerts."));
+  };
+
+  useEffect(() => {
+    loadFeed();
 
     apiRequest<Record<string, unknown>>("/api/integrations/status", { auth: false })
       .then(setIntegrations)
       .catch(() => {});
   }, []);
+
+  const handleRunDelayCheck = async () => {
+    setCheckingDelays(true);
+    try {
+      await apiRequest("/api/bookings/check-delays", { method: "POST" });
+      loadFeed();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not scan ticket delays.");
+    } finally {
+      setCheckingDelays(false);
+    }
+  };
 
   return (
     <AppShell
@@ -62,20 +94,53 @@ export default function NotificationsPage() {
         <div className="grid lg:grid-cols-12 gap-6 items-start">
           {/* Active Disruption Alerts */}
           <Card className="lg:col-span-6">
-            <CardHeader className="border-b border-[#E6DDCF]">
-              <SectionLabel>Route & Disruption Alerts</SectionLabel>
-              <h2 className="font-editorial text-2xl text-[#30251F] mt-1 flex items-center gap-2">
-                <Bell className="h-4 w-4 text-[#A77B55]" />
-                Active Alerts ({feed?.active_disruptions.length ?? 0})
-              </h2>
+            <CardHeader className="border-b border-[#E6DDCF] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <SectionLabel>Route &amp; Ticket Delay Alerts</SectionLabel>
+                <h2 className="font-editorial text-2xl text-[#30251F] mt-1 flex items-center gap-2">
+                  <Bell className="h-4 w-4 text-[#A77B55]" />
+                  Active Alerts ({(feed?.active_disruptions.length ?? 0) + (feed?.delayed_tickets?.length ?? 0)})
+                </h2>
+              </div>
+              <Button size="sm" variant="outline" onClick={handleRunDelayCheck} disabled={checkingDelays}>
+                {checkingDelays ? "Checking Tickets..." : "Check Ticket Delays"}
+              </Button>
             </CardHeader>
             <CardContent className="pt-5 space-y-3">
+              {(feed?.delayed_tickets || []).map((dt) => (
+                <div
+                  key={`delayed-ticket-${dt.id}`}
+                  className="p-4 rounded-xl bg-[#F8EAE6] border border-[#E5C7C0] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="rose">
+                        {dt.booking_status === "cancelled" ? "CANCELLED" : `+${dt.delay_minutes}M DELAY`}
+                      </Badge>
+                      {dt.booking_ref && <Badge variant="default">PNR {dt.booking_ref}</Badge>}
+                      <span className="text-[11px] text-[#75675A]">{dt.travel_date}</span>
+                    </div>
+                    <p className="font-medium text-sm text-[#30251F]">
+                      {dt.carrier_name} {dt.service_number ? `(#${dt.service_number})` : ""}
+                    </p>
+                    {dt.delay_reason && <p className="text-[#7A3427]">{dt.delay_reason}</p>}
+                  </div>
+                  <Link
+                    href={dt.disruption_id ? `/rescue?disruptionId=${dt.disruption_id}` : "/rescue"}
+                    className="shrink-0"
+                  >
+                    <Button size="sm" variant="primary">
+                      View Recovery
+                    </Button>
+                  </Link>
+                </div>
+              ))}
               {!feed ? (
                 <p className="text-xs text-[#75675A]">Checking active journeys...</p>
-              ) : feed.active_disruptions.length === 0 ? (
+              ) : feed.active_disruptions.length === 0 && (feed.delayed_tickets?.length ?? 0) === 0 ? (
                 <div className="p-6 rounded-2xl bg-[#EEF0E6]/70 border border-[#D6DAC9] flex items-center gap-3 text-xs text-[#454E35]">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  No unresolved disruption alerts across your active itineraries.
+                  No unresolved disruption or ticket delay alerts across your active itineraries.
                 </div>
               ) : (
                 feed.active_disruptions.map((d) => (
@@ -116,7 +181,7 @@ export default function NotificationsPage() {
             <CardContent className="pt-5 space-y-3">
               {!feed || feed.memory_learning_updates.length === 0 ? (
                 <p className="text-xs text-[#75675A]">
-                  No learning updates yet. Visit Travel Digital Twin to run the Before/After demo.
+                  No learning updates yet. Plan journeys and record feedback to evolve your Travel Digital Twin.
                 </p>
               ) : (
                 feed.memory_learning_updates.map((ev) => (
@@ -126,7 +191,9 @@ export default function NotificationsPage() {
                   >
                     <div className="flex items-center justify-between">
                       <Badge variant="espresso">{ev.operation}</Badge>
-                      <span className="text-[11px] text-[#75675A]">{ev.source_mode}</span>
+                      <span className="text-[11px] text-[#75675A]">
+                        {formatProviderSourceLabel(ev.source_mode)}
+                      </span>
                     </div>
                     <p className="font-medium text-[#30251F]">{ev.result_summary}</p>
                   </div>

@@ -43,6 +43,7 @@ class TripMindOrchestrator:
         selected_accommodation_option: Optional[dict[str, Any]] = None,
         destinations: Optional[list[dict[str, Any]]] = None,
         return_to_origin: bool = True,
+        included_spots: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         computed_total_budget = round(
             total_budget if total_budget is not None else budget_per_person * travellers_count, 2
@@ -134,6 +135,29 @@ class TripMindOrchestrator:
             travellers_count=travellers_count,
             travel_date=start_date,
         )
+
+        # Boost explicitly included nearby tourist spots selected during route planning
+        if included_spots:
+            inc_set = {s.strip().lower() for s in included_spots if s and s.strip()}
+            spots_list = list(dest_data.get("spots_ranked") or [])
+            for sp in spots_list:
+                if str(sp.get("name") or "").strip().lower() in inc_set:
+                    sp["importance_tier"] = "must_visit"
+                    sp["composite_rank_score"] = float(sp.get("composite_rank_score") or 75.0) + 60.0
+                    sp["user_included"] = True
+            spots_list.sort(
+                key=lambda sp: (
+                    0 if sp.get("user_included") else 1,
+                    -float(sp.get("composite_rank_score") or 0.0),
+                )
+            )
+            dest_data["spots_ranked"] = spots_list
+            for cl in dest_data.get("geo_clusters") or []:
+                for item in cl.get("items") or []:
+                    if str(item.get("name") or "").strip().lower() in inc_set:
+                        item["importance_tier"] = "must_visit"
+                        item["composite_rank_score"] = float(item.get("composite_rank_score") or 75.0) + 60.0
+                        item["user_included"] = True
 
         # 3. Railway Agent
         rail_class = {"budget": "SL", "balanced": "3A", "comfort": "2A"}.get(selected_tier, "3A")

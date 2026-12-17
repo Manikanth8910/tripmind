@@ -23,6 +23,7 @@ from app.services.hindsight_service import hindsight_service
 from app.services.itinerary_coverage_service import itinerary_coverage_service
 from app.services.multi_destination_service import multi_destination_service
 from app.services.persistence_service import persistence_service
+from app.services.ticket_monitor_service import serialize_ticket
 from app.services.weather_service import get_weather_for_location
 
 router = APIRouter(tags=["Trips & AI Planner"])
@@ -96,6 +97,10 @@ def _serialize_trip(trip: Trip, include_items: bool = True) -> dict:
     }
     if include_items:
         data["itinerary_items"] = [_serialize_item(i) for i in trip.itinerary_items]
+        data["booked_tickets"] = [
+            serialize_ticket(t, trip_title=trip.title)
+            for t in (getattr(trip, "booked_tickets", None) or [])
+        ]
     return data
 
 
@@ -210,6 +215,7 @@ def create_trip(
         selected_accommodation_option=payload.selected_accommodation_option,
         destinations=[s.model_dump() for s in payload.destinations] if payload.destinations else None,
         return_to_origin=payload.return_to_origin,
+        included_spots=payload.included_spots,
     )
 
     effective_days = int(plan.get("days") or payload.days)

@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/primitives";
 import { apiRequest, getToken } from "@/lib/api";
 import { getDestinationImage } from "@/lib/imagery";
-import { formatINR, pluralize } from "@/lib/utils";
+import { MAX_TRAVEL_DATE, MIN_FALLBACK_TRAVEL_DATE, formatINR, pluralize } from "@/lib/utils";
 
 const CATEGORIES = [
   "All",
@@ -702,6 +702,8 @@ function DestinationsContent() {
             <label className="block text-[#75675A] font-medium mb-1">Travel Date</label>
             <Input
               type="date"
+              min={MIN_FALLBACK_TRAVEL_DATE}
+              max={MAX_TRAVEL_DATE}
               value={travelDate}
               onChange={(e) => setTravelDate(e.target.value)}
             />

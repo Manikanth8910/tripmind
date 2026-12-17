@@ -13,6 +13,7 @@ import {
   Train,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { NearbySpotsCostExplorer } from "@/components/NearbySpotsCostExplorer";
 import {
   Badge,
   Button,
@@ -26,10 +27,14 @@ import {
 } from "@/components/ui/primitives";
 import { apiRequest, getToken } from "@/lib/api";
 import {
+  MAX_TRAVEL_DATE,
+  MIN_FALLBACK_TRAVEL_DATE,
   formatINR,
   formatScheduleRange,
   formatServiceCode,
   formatStopsOrTransfers,
+  getTodayIsoDate,
+  validateIsoDate,
 } from "@/lib/utils";
 
 interface RailJourney {
@@ -112,9 +117,28 @@ export default function RailwaysPage() {
   } | null>(null);
   const [journeys, setJourneys] = useState<RailJourney[]>([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [includedSpots, setIncludedSpots] = useState<string[]>([]);
+  const [selectedRailOption, setSelectedRailOption] = useState<RailJourney | null>(null);
+
+  const toggleIncludedSpot = (spotName: string) => {
+    setIncludedSpots((prev) =>
+      prev.some((s) => s.toLowerCase() === spotName.toLowerCase())
+        ? prev.filter((s) => s.toLowerCase() !== spotName.toLowerCase())
+        : [...prev, spotName]
+    );
+  };
 
   const handleSearch = async (e?: React.FormEvent, overrideSort?: string) => {
     if (e) e.preventDefault();
+    if (source.trim().length < 2 || destination.trim().length < 2) {
+      setError("Please enter valid source and destination names (at least 2 characters).");
+      return;
+    }
+    const dateErr = validateIsoDate(travelDate, { label: "Journey date" });
+    if (dateErr) {
+      setError(dateErr);
+      return;
+    }
     setLoading(true);
     setError(null);
     setToast(null);
@@ -219,47 +243,58 @@ export default function RailwaysPage() {
           type={searchMeta?.is_live ? "success" : "warning"}
           title={
             searchMeta?.is_live
-              ? `Live Authorized Railway Provider (${searchMeta.data_source})`
-              : "Demo Railway Mode (No Live IRCTC Scraping)"
+              ? searchMeta.data_source === "railradar_api"
+                ? "Live Indian Railways Timetable Active (RailRadar API)"
+                : `Live Authorized Railway Provider (${searchMeta.data_source})`
+              : "Railway Intelligence Ready"
           }
           message={
             notice ||
-            "Select your route and exact journey date to retrieve date-validated trains. Live seat availability is explicitly marked unavailable unless an authorized railway provider key is configured."
+            "Select your route and exact journey date to retrieve date-validated live timetables and fare estimates. Live seat quotas depend on IRCTC reservation status."
           }
         />
 
         <Card surface="cream" className="p-6">
           <form onSubmit={(e) => handleSearch(e)} className="space-y-4">
-            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              <div>
-                <label className="block text-xs font-medium text-[#75675A] mb-1">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-end">
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-[#75675A] mb-1.5 whitespace-nowrap">
                   From City / Station
                 </label>
-                <Input value={source} onChange={(e) => setSource(e.target.value)} required />
+                <Input
+                  value={source}
+                  onChange={(e) => setSource(e.target.value)}
+                  className="h-11"
+                  required
+                />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#75675A] mb-1">
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-[#75675A] mb-1.5 whitespace-nowrap">
                   To City / Station
                 </label>
                 <Input
                   value={destination}
                   onChange={(e) => setDestination(e.target.value)}
+                  className="h-11"
                   required
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#75675A] mb-1">
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-[#75675A] mb-1.5 whitespace-nowrap">
                   Journey Date
                 </label>
                 <Input
                   type="date"
+                  min={MIN_FALLBACK_TRAVEL_DATE}
+                  max={MAX_TRAVEL_DATE}
                   value={travelDate}
                   onChange={(e) => setTravelDate(e.target.value)}
+                  className="h-11"
                   required
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#75675A] mb-1">
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-[#75675A] mb-1.5 whitespace-nowrap">
                   Passengers
                 </label>
                 <NumericInput
@@ -268,18 +303,20 @@ export default function RailwaysPage() {
                   fallback={1}
                   value={travellers}
                   onValueChange={setTravellers}
+                  className="h-11"
                 />
               </div>
             </div>
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3.5 items-end">
-              <div>
-                <label className="block text-xs font-medium text-[#75675A] mb-1">
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-[#75675A] mb-1.5 whitespace-nowrap">
                   Preferred Class
                 </label>
                 <Select
                   value={preferredClass}
                   onChange={(e) => setPreferredClass(e.target.value)}
+                  className="h-11"
                 >
                   <option value="SL">Sleeper (SL)</option>
                   <option value="3A">AC 3 Tier (3A)</option>
@@ -288,9 +325,9 @@ export default function RailwaysPage() {
                   <option value="CC">Chair Car (CC)</option>
                 </Select>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#75675A] mb-1">
-                  Max Total Budget (₹ optional)
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-[#75675A] mb-1.5 whitespace-nowrap">
+                  Max Budget (₹ optional)
                 </label>
                 <Input
                   type="number"
@@ -299,15 +336,17 @@ export default function RailwaysPage() {
                   placeholder="No limit"
                   value={maxBudget}
                   onChange={(e) => setMaxBudget(e.target.value)}
+                  className="h-11"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#75675A] mb-1">
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-[#75675A] mb-1.5 whitespace-nowrap">
                   Departure Window
                 </label>
                 <Select
                   value={preferredDepTime}
                   onChange={(e) => setPreferredDepTime(e.target.value)}
+                  className="h-11"
                 >
                   <option value="any">Any time</option>
                   <option value="morning">Morning (05:00–11:59)</option>
@@ -316,8 +355,8 @@ export default function RailwaysPage() {
                   <option value="night">Night (21:00–04:59)</option>
                 </Select>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#75675A] mb-1">
+              <div className="min-w-0">
+                <label className="block text-xs font-medium text-[#75675A] mb-1.5 whitespace-nowrap">
                   Journey Type
                 </label>
                 <Select
@@ -325,51 +364,59 @@ export default function RailwaysPage() {
                   onChange={(e) =>
                     setJourneyType(e.target.value as "all" | "direct" | "connecting")
                   }
+                  className="h-11"
                 >
                   <option value="all">Direct & Connecting</option>
                   <option value="direct">Direct only</option>
                   <option value="connecting">Connecting only</option>
                 </Select>
               </div>
-              <Button type="submit" variant="primary" disabled={loading} className="w-full">
-                <Train className="h-4 w-4" />
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={loading}
+                className="w-full h-11 sm:col-span-2 lg:col-span-1 whitespace-nowrap"
+              >
+                <Train className="h-4 w-4 shrink-0" />
                 {loading ? "Searching Date..." : "Discover Trains"}
               </Button>
             </div>
           </form>
 
           {/* Sort & Filter Bar */}
-          <div className="flex flex-wrap items-center gap-2 mt-5 pt-4 border-t border-[#E6DDCF]">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-[#75675A] mr-1">
-              <Filter className="h-3.5 w-3.5 text-[#A77B55]" /> Sort:
+          <div className="flex flex-wrap items-center justify-between gap-3 mt-5 pt-4 border-t border-[#E6DDCF]">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#75675A] mr-1">
+                <Filter className="h-3.5 w-3.5 text-[#A77B55]" /> Sort:
+              </div>
+              {[
+                { key: "recommended", label: "Recommended" },
+                { key: "lowest_fare", label: "Lowest Fare" },
+                { key: "departure_time", label: "Departure" },
+                { key: "arrival_time", label: "Arrival" },
+                { key: "duration", label: "Duration" },
+                { key: "fewest_transfers", label: "Fewest Transfers" },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    setSortBy(opt.key);
+                    if (journeys.length > 0) handleSearch(undefined, opt.key);
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-xs border transition-colors cursor-pointer whitespace-nowrap ${
+                    sortBy === opt.key
+                      ? "bg-[#30251F] text-[#FFFCF5] border-[#30251F]"
+                      : "bg-[#FFFCF5] text-[#75675A] border-[#D5C5AA] hover:border-[#A77B55]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
-            {[
-              { key: "recommended", label: "Recommended" },
-              { key: "lowest_fare", label: "Lowest Fare" },
-              { key: "departure_time", label: "Departure" },
-              { key: "arrival_time", label: "Arrival" },
-              { key: "duration", label: "Duration" },
-              { key: "fewest_transfers", label: "Fewest Transfers" },
-            ].map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => {
-                  setSortBy(opt.key);
-                  if (journeys.length > 0) handleSearch(undefined, opt.key);
-                }}
-                className={`px-3 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
-                  sortBy === opt.key
-                    ? "bg-[#30251F] text-[#FFFCF5] border-[#30251F]"
-                    : "bg-[#FFFCF5] text-[#75675A] border-[#D5C5AA] hover:border-[#A77B55]"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
 
-            <div className="ml-auto flex items-center gap-2 text-xs">
-              <span className="text-[#75675A]">Max Transfers:</span>
+            <div className="flex items-center gap-2 text-xs shrink-0">
+              <span className="text-[#75675A] whitespace-nowrap">Max Transfers:</span>
               <Select
                 value={maxTransfers}
                 onChange={(e) => setMaxTransfers(e.target.value)}
@@ -432,7 +479,7 @@ export default function RailwaysPage() {
                 className="p-6 hover:border-[#A77B55] transition-colors"
               >
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-                  <div className="space-y-2">
+                  <div className="space-y-2 flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="espresso" className="tabular-nums">
                         {formatServiceCode(j.train_number, "train")}
@@ -441,7 +488,7 @@ export default function RailwaysPage() {
                         {j.train_name}
                       </h3>
                       <Badge variant={isLive ? "olive" : "amber"}>
-                        {isLive ? "LIVE PROVIDER" : "DEMO MODE"}
+                        {isLive ? "LIVE PROVIDER" : "PUBLISHED SCHEDULE"}
                       </Badge>
                       {j.delay_risk === "high" && (
                         <Badge variant="rose">
@@ -498,13 +545,13 @@ export default function RailwaysPage() {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 sm:flex sm:items-center gap-6 text-sm tabular-nums">
+                  <div className="grid grid-cols-1 sm:grid-cols-[200px_155px_auto] sm:items-center gap-3.5 sm:gap-6 text-sm tabular-nums shrink-0">
                     <div>
-                      <p className="font-medium text-[#30251F]">
+                      <p className="font-medium text-[#30251F] sm:whitespace-nowrap">
                         {formatScheduleRange(j.departure_time, j.arrival_time)}
                       </p>
-                      <p className="text-xs text-[#75675A] flex items-center gap-1 mt-0.5">
-                        <Clock className="h-3 w-3 text-[#A77B55]" /> {j.duration_label} ·{" "}
+                      <p className="text-xs text-[#75675A] flex items-center gap-1 mt-0.5 sm:whitespace-nowrap">
+                        <Clock className="h-3 w-3 text-[#A77B55] shrink-0" /> {j.duration_label} ·{" "}
                         {formatStopsOrTransfers(j.transfers, "train")}
                       </p>
                     </div>
@@ -521,20 +568,25 @@ export default function RailwaysPage() {
                         {j.availability_status || j.availability}
                       </p>
                     </div>
-                    <div className="col-span-2 sm:col-span-1 flex flex-wrap gap-2">
+                    <div className="col-span-2 sm:col-span-1 flex flex-wrap sm:flex-nowrap items-center justify-start sm:justify-end gap-2">
                       <Button
                         size="sm"
                         variant={isCompared ? "primary" : "outline"}
                         onClick={() => toggleCompare(j.id)}
+                        className="whitespace-nowrap"
                       >
                         {isCompared && <Check className="h-3.5 w-3.5" />}
                         {isCompared ? "Comparing" : "Compare"}
                       </Button>
                       <Button
                         size="sm"
-                        variant="secondary"
+                        variant={selectedRailOption?.id === j.id ? "primary" : "secondary"}
                         disabled={savingId === j.id}
-                        onClick={() => handleSelectJourney(j)}
+                        className="whitespace-nowrap"
+                        onClick={() => {
+                          setSelectedRailOption(j);
+                          handleSelectJourney(j);
+                        }}
                       >
                         <BookmarkCheck className="h-3.5 w-3.5" />
                         {savingId === j.id ? "Saving..." : "Select & Save"}
@@ -550,7 +602,7 @@ export default function RailwaysPage() {
         {/* Comparison Table */}
         {compared.length >= 2 && (
           <Card>
-            <CardContent className="p-6 overflow-x-auto space-y-3">
+            <CardContent className="p-6 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <SectionLabel>Option Comparison</SectionLabel>
@@ -558,53 +610,92 @@ export default function RailwaysPage() {
                     Side-by-Side Corridor Matrix
                   </h3>
                 </div>
-                <Link
-                  href={`/planner?origin=${encodeURIComponent(source)}&destination=${encodeURIComponent(destination)}&date=${encodeURIComponent(travelDate)}&travellers=${travellers}`}
-                  className="text-xs font-medium text-[#A77B55] hover:text-[#30251F]"
-                >
-                  Compare against Flights in AI Planner →
-                </Link>
+                <div className="flex flex-wrap items-center gap-4 text-xs font-medium">
+                  <Link href="/buses" className="text-[#A77B55] hover:text-[#30251F]">
+                    Compare against State RTC Buses →
+                  </Link>
+                  <Link
+                    href={`/planner?origin=${encodeURIComponent(source)}&destination=${encodeURIComponent(destination)}&date=${encodeURIComponent(travelDate)}&travellers=${travellers}`}
+                    className="text-[#A77B55] hover:text-[#30251F]"
+                  >
+                    Compare against Flights in AI Planner →
+                  </Link>
+                </div>
               </div>
-              <table className="w-full text-sm text-left">
-                <thead>
-                  <tr className="border-b border-[#E6DDCF] text-xs text-[#75675A]">
-                    <th className="py-2.5 pr-4 font-medium">Train</th>
-                    <th className="py-2.5 pr-4 font-medium">Schedule</th>
-                    <th className="py-2.5 pr-4 font-medium">Duration</th>
-                    <th className="py-2.5 pr-4 font-medium">Transfers</th>
-                    <th className="py-2.5 pr-4 font-medium">Availability</th>
-                    <th className="py-2.5 pr-4 font-medium">Total Fare ({travellers} pax)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {compared.map((c) => (
-                    <tr key={c.id} className="border-b border-[#E6DDCF]/60">
-                      <td className="py-3 pr-4 font-medium text-[#30251F]">
-                        {c.train_name}{" "}
-                        <span className="text-xs font-normal text-[#75675A]">
-                          ({formatServiceCode(c.train_number, "train")})
-                        </span>
-                      </td>
-                      <td className="py-3 pr-4 text-[#75675A]">
-                        {formatScheduleRange(c.departure_time, c.arrival_time)}
-                      </td>
-                      <td className="py-3 pr-4 text-[#75675A]">{c.duration_label}</td>
-                      <td className="py-3 pr-4 text-[#75675A]">
-                        {formatStopsOrTransfers(c.transfers, "train")}
-                      </td>
-                      <td className="py-3 pr-4 text-[#8D613A] text-xs">
-                        {c.availability_status || c.availability}
-                      </td>
-                      <td className="py-3 pr-4 font-medium text-[#30251F]">
-                        {c.total_fare !== null ? formatINR(c.total_fare) : "Unavailable"}
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[660px] text-sm text-left tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#E6DDCF] text-xs text-[#75675A]">
+                      <th className="py-2.5 pr-4 font-medium">Train</th>
+                      <th className="py-2.5 pr-4 font-medium">Schedule</th>
+                      <th className="py-2.5 pr-4 font-medium">Duration</th>
+                      <th className="py-2.5 pr-4 font-medium">Transfers</th>
+                      <th className="py-2.5 pr-4 font-medium">Availability</th>
+                      <th className="py-2.5 text-right font-medium">Total Fare ({travellers} pax)</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {compared.map((c) => (
+                      <tr key={c.id} className="border-b border-[#E6DDCF]/60">
+                        <td className="py-3 pr-4 font-medium text-[#30251F]">
+                          {c.train_name}{" "}
+                          <span className="text-xs font-normal text-[#75675A]">
+                            ({formatServiceCode(c.train_number, "train")})
+                          </span>
+                        </td>
+                        <td className="py-3 pr-4 text-[#75675A] whitespace-nowrap">
+                          {formatScheduleRange(c.departure_time, c.arrival_time)}
+                        </td>
+                        <td className="py-3 pr-4 text-[#75675A] whitespace-nowrap">{c.duration_label}</td>
+                        <td className="py-3 pr-4 text-[#75675A] whitespace-nowrap">
+                          {formatStopsOrTransfers(c.transfers, "train")}
+                        </td>
+                        <td className="py-3 pr-4 text-[#8D613A] text-xs">
+                          {c.availability_status || c.availability}
+                        </td>
+                        <td className="py-3 text-right font-medium text-[#30251F] whitespace-nowrap">
+                          {c.total_fare !== null ? formatINR(c.total_fare) : "Unavailable"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </CardContent>
           </Card>
         )}
+
+        {/* Nearby Tourist Spots & Dynamic Route Expense Calculator */}
+        <NearbySpotsCostExplorer
+          origin={source}
+          destination={destination}
+          travellersCount={travellers}
+          days={3}
+          baseTransportCost={selectedRailOption?.total_fare ?? journeys[0]?.total_fare ?? null}
+          baseTripCost={selectedRailOption?.total_fare ?? journeys[0]?.total_fare ?? null}
+          budgetCap={maxBudget ? Number(maxBudget) : null}
+          selectedSpots={includedSpots}
+          onToggleSpot={toggleIncludedSpot}
+          baselineLabel={
+            selectedRailOption
+              ? `Selected Train (${selectedRailOption.train_number})`
+              : journeys[0]
+              ? `Top Corridor Rail (${journeys[0].train_number})`
+              : "Estimated Route Fare"
+          }
+          onOpenFullPlannerWithSelection={(spotNames, hubNames) => {
+            const safeDate = !validateIsoDate(travelDate) ? travelDate : getTodayIsoDate();
+            const q = new URLSearchParams({
+              origin: source,
+              destination,
+              date: safeDate,
+              travellers: String(travellers),
+            });
+            if (spotNames.length > 0) q.set("spots", spotNames.join(","));
+            if (hubNames.length > 0) q.set("hub", hubNames[0]);
+            router.push(`/planner?${q.toString()}`);
+          }}
+        />
       </div>
     </AppShell>
   );

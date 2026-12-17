@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 import httpx
@@ -509,7 +510,7 @@ def _fetch_authorized_bus_api(
     return out, None
 
 
-def search_buses(
+def _search_intercity_buses(
     source: str,
     destination: str,
     travel_date: str,
@@ -528,6 +529,13 @@ def search_buses(
     now_iso = datetime.now(timezone.utc).isoformat()
     src_k = _canonical_bus_key(source)
     dst_k = _canonical_bus_key(destination)
+    if (
+        not src_k
+        or not dst_k
+        or src_k == dst_k
+        or _normalize_stop_name(source).lower() == _normalize_stop_name(destination).lower()
+    ):
+        raise ValueError("Origin and destination bus stops/cities must be different.")
 
     live_buses, provider_error = _fetch_authorized_bus_api(
         source, destination, travel_date, travellers, bus_type
@@ -730,4 +738,559 @@ def search_buses(
         "connectivity_note": connectivity_note,
         "notice": notice,
         "buses": filtered,
+        "journeys": filtered,
     }
+
+
+# ---------------------------------------------------------------------------
+# Reclaim City Live GTFS Transit & GPS Fleet Integration (/buses intelligence)
+# ---------------------------------------------------------------------------
+
+RECLAIM_BASE_URL = "https://api.reclaim.city/transit/v1"
+
+_SYSTEMS_CACHE: dict[str, Any] = {"fetched_at": 0.0, "systems": []}
+_SYSTEMS_TTL_SECONDS = 3600
+
+SYSTEM_CITY_KEYWORDS: list[tuple[str, set[str]]] = [
+    ("bengaluru", {"silk board", "majestic", "kempegowda", "whitefield", "electronic city", "indiranagar", "koramangala", "marathahalli", "hebbal", "yelahanka", "banashankari", "jayanagar", "kengeri"}),
+    ("hyderabad", {"charminar", "gachibowli", "hitech city", "koti", "dilsukhnagar", "jubilee hills", "banjara hills", "kukatpally", "uppal", "begumpet", "ameerpet", "mehdipatnam", "lb nagar"}),
+    ("chennai", {"marina", "t nagar", "tambaram", "guindy", "adyar", "velachery", "anna nagar", "central", "koyambedu", "egmore", "porur"}),
+    ("pune", {"shivajinagar", "swargate", "hadapsar", "hinjewadi", "katraj", "kothrud", "deccan", "wakad", "pcmc", "pimpri"}),
+    ("mumbai", {"dadar", "andheri", "bandra", "colaba", "cst", "csmt", "borivali", "thane", "kurla", "chembur", "powai", "churchgate"}),
+    ("delhi", {"connaught place", "kashmere gate", "anand vihar", "saket", "dwarka", "rohini", "nehru place", "hauz khas", "sarai kale khan", "igi"}),
+    ("ksrtc", {"mysuru", "mysore", "madikeri", "coorg", "mangaluru", "mangalore", "hampi", "hospet", "chikmagalur", "gokarna", "murudeshwar", "dandeli", "hubballi", "hubli", "udupi", "bengaluru", "bangalore", "hassan", "shivamogga"}),
+    ("tnstc", {"coimbatore", "ooty", "udhagamandalam", "coonoor", "mettupalayam", "madurai", "kodaikanal", "chennai", "trichy", "salem", "rameswaram", "kanyakumari", "vellore", "erode"}),
+    ("apsrtc", {"vijayawada", "visakhapatnam", "vizag", "tirupati", "araku", "guntur", "rajahmundry", "kakinada", "nellore", "kurnool", "anantapur", "ongole", "srikakulam", "tuni"}),
+    ("tgsrtc", {"hyderabad", "mgbs", "jbs", "warangal", "hanamkonda", "karimnagar", "khammam", "nizamabad", "nalgonda", "adilabad", "suryapet", "mahabubnagar", "bhadrachalam", "amangal"}),
+    ("kerala", {"kochi", "ernakulam", "munnar", "alappuzha", "alleppey", "aluva", "thiruvananthapuram", "trivandrum", "kozhikode", "thrissur", "wayanad", "kalpetta", "kottayam", "thekkady", "kumarakom"}),
+    ("msrtc", {"pune", "mumbai", "nashik", "lonavala", "mahabaleshwar", "shirdi", "aurangabad", "chhatrapati sambhajinagar", "nagpur", "kolhapur", "satara", "solapur"}),
+    ("hrtc", {"shimla", "manali", "kullu", "dharamshala", "mcleodganj", "mandi", "dalhousie", "solan", "kangra", "chamba"}),
+    ("utc", {"dehradun", "haridwar", "rishikesh", "nainital", "mussoorie", "haldwani", "almora", "roorkee"}),
+    ("rjrtc", {"jaipur", "udaipur", "jodhpur", "ajmer", "pushkar", "bikaner", "kota", "mount abu", "jaisalmer"}),
+    ("osrtc", {"bhubaneswar", "puri", "cuttack", "konark", "berhampur", "rourkela", "sambalpur"}),
+    ("upsrtc", {"lucknow", "agra", "varanasi", "prayagraj", "ayodhya", "kanpur", "mathura", "vrindavan", "gorakhpur"}),
+]
+
+STOP_SPELLING_ALIASES: dict[str, str] = {
+    "mysore": "Mysuru",
+    "bangalore": "Bengaluru",
+    "vizag": "Visakhapatnam",
+    "alleppey": "Alappuzha",
+    "trivandrum": "Thiruvananthapuram",
+    "calicut": "Kozhikode",
+    "cochin": "Kochi",
+    "coorg": "Madikeri",
+    "udhagamandalam": "Ooty",
+    "hyd": "Hyderabad",
+    "secunderabad": "Secunderabad",
+    "bombay": "Mumbai",
+    "madras": "Chennai",
+}
+
+FALLBACK_BUS_SYSTEMS: list[dict[str, Any]] = [
+    {"id": "ksrtc", "name": "KSRTC + NWKRTC + KKRTC intercity (Karnataka state transport)", "city": "", "state": "Karnataka", "kind": "state", "live_buses": False, "live_arrivals": False, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/ksrtc/"},
+    {"id": "tnstc", "name": "TNSTC + SETC intercity (Tamil Nadu state transport)", "city": "", "state": "Tamil Nadu", "kind": "state", "live_buses": False, "live_arrivals": False, "timetable_tools": True, "planner_on_map": True, "alerts": False, "map": "https://maps.reclaim.city/tnstc/"},
+    {"id": "tgsrtc", "name": "TGSRTC (Telangana, statewide)", "city": "", "state": "Telangana", "kind": "state", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/tgsrtc/"},
+    {"id": "apsrtc", "name": "APSRTC (Andhra Pradesh, statewide)", "city": "", "state": "Andhra Pradesh", "kind": "state", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/apsrtc/"},
+    {"id": "kerala", "name": "Kerala KSRTC (intercity and mofussil)", "city": "", "state": "Kerala", "kind": "state", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": False, "map": "https://maps.reclaim.city/kerala/"},
+    {"id": "msrtc", "name": "MSRTC (Maharashtra State Road Transport Corporation)", "city": "", "state": "Maharashtra", "kind": "state", "live_buses": False, "live_arrivals": False, "timetable_tools": True, "planner_on_map": True, "alerts": False, "map": "https://maps.reclaim.city/msrtc/"},
+    {"id": "hrtc", "name": "HRTC (Himachal Road Transport Corporation)", "city": "", "state": "Himachal Pradesh", "kind": "state", "live_buses": False, "live_arrivals": False, "timetable_tools": True, "planner_on_map": True, "alerts": False, "map": "https://maps.reclaim.city/hrtc/"},
+    {"id": "utc", "name": "UTC (Uttarakhand Transport Corporation)", "city": "", "state": "Uttarakhand", "kind": "state", "live_buses": False, "live_arrivals": False, "timetable_tools": True, "planner_on_map": True, "alerts": False, "map": "https://maps.reclaim.city/utc/"},
+    {"id": "rjrtc", "name": "Rajasthan Roadways Live", "city": "", "state": "Rajasthan", "kind": "state", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": False, "map": "https://maps.reclaim.city/rjrtc/"},
+    {"id": "osrtc", "name": "OSRTC (Odisha, statewide)", "city": "", "state": "Odisha", "kind": "state", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": False, "map": "https://maps.reclaim.city/osrtc/"},
+    {"id": "bengaluru", "name": "Bengaluru (BMTC)", "city": "Bengaluru", "state": "Karnataka", "kind": "city", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/bmtc/"},
+    {"id": "hyderabad", "name": "Hyderabad (TGSRTC City)", "city": "Hyderabad", "state": "Telangana", "kind": "city", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/hyderabad/"},
+    {"id": "chennai", "name": "Chennai (MTC)", "city": "Chennai", "state": "Tamil Nadu", "kind": "city", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/mapsv2/"},
+    {"id": "pune", "name": "Pune (PMPML)", "city": "Pune", "state": "Maharashtra", "kind": "city", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/pune/"},
+    {"id": "delhi", "name": "Delhi (DTC & Cluster)", "city": "Delhi", "state": "Delhi", "kind": "city", "live_buses": True, "live_arrivals": True, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/delhi/"},
+    {"id": "mumbai", "name": "Mumbai (BEST)", "city": "Mumbai", "state": "Maharashtra", "kind": "city", "live_buses": False, "live_arrivals": False, "timetable_tools": True, "planner_on_map": True, "alerts": True, "map": "https://maps.reclaim.city/mumbai/"},
+]
+
+
+def _normalize_stop_name(raw: str) -> str:
+    clean = (raw or "").strip()
+    if not clean:
+        return clean
+    return STOP_SPELLING_ALIASES.get(clean.lower(), clean)
+
+
+def fetch_bus_systems(query: Optional[str] = None) -> list[dict[str, Any]]:
+    now = time.time()
+    cached = _SYSTEMS_CACHE.get("systems") or []
+    if not cached or (now - float(_SYSTEMS_CACHE.get("fetched_at") or 0.0)) > _SYSTEMS_TTL_SECONDS:
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                r = client.get(f"{RECLAIM_BASE_URL}/systems")
+                r.raise_for_status()
+                data = (r.json() or {}).get("systems") or []
+                if isinstance(data, list) and len(data) > 0:
+                    _SYSTEMS_CACHE["systems"] = data
+                    _SYSTEMS_CACHE["fetched_at"] = now
+                    cached = data
+        except Exception as exc:
+            logger.warning("Reclaim City systems fetch failed (%s); using fallback list.", exc)
+            if not cached:
+                cached = FALLBACK_BUS_SYSTEMS
+
+    systems = cached or FALLBACK_BUS_SYSTEMS
+    if query and query.strip():
+        q = query.strip().lower()
+        return [
+            s
+            for s in systems
+            if q in str(s.get("id", "")).lower()
+            or q in str(s.get("name", "")).lower()
+            or q in str(s.get("city", "")).lower()
+            or q in str(s.get("state", "")).lower()
+        ]
+    return systems
+
+
+def _resolve_system_candidates(
+    source: str, destination: str, explicit_system: str
+) -> tuple[list[str], str]:
+    clean_exp = (explicit_system or "auto").strip().lower()
+    if clean_exp and clean_exp != "auto":
+        return [clean_exp], ""
+
+    src_l = source.strip().lower()
+    dst_l = destination.strip().lower()
+
+    for sys_id, kws in SYSTEM_CITY_KEYWORDS[:6]:
+        if any(k in src_l for k in kws) or any(k in dst_l for k in kws):
+            return [sys_id], ""
+
+    src_matches: list[str] = []
+    dst_matches: list[str] = []
+    for sys_id, kws in SYSTEM_CITY_KEYWORDS[6:]:
+        if any(k in src_l for k in kws):
+            src_matches.append(sys_id)
+        if any(k in dst_l for k in kws):
+            dst_matches.append(sys_id)
+
+    shared = [s for s in src_matches if s in dst_matches]
+    if shared:
+        return shared, ""
+
+    candidates = []
+    for s in [*dst_matches, *src_matches]:
+        if s not in candidates:
+            candidates.append(s)
+
+    cross_note = ""
+    if src_matches and dst_matches and not shared:
+        cross_note = (
+            f"Cross-state bus route detected ({source} [{src_matches[0].upper()}] → "
+            f"{destination} [{dst_matches[0].upper()}]): Reclaim City routes within a single State RTC network at a time. "
+            f"Querying {dst_matches[0].upper()} first; pick a State RTC hub-to-hub corridor for direct buses."
+        )
+    if not candidates:
+        candidates = ["ksrtc", "tgsrtc", "apsrtc", "tnstc"]
+    return candidates[:2], cross_note
+
+
+def fetch_transit_alerts(
+    system: Optional[str] = None,
+    city: Optional[str] = None,
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {"limit": max(1, min(limit, 25))}
+    if system and system != "auto":
+        params["system"] = system
+    elif city:
+        params["city"] = city
+    try:
+        with httpx.Client(timeout=6.0) as client:
+            r = client.get(f"{RECLAIM_BASE_URL}/alerts", params=params)
+            if r.status_code != 200:
+                return []
+            payload = r.json() or {}
+    except Exception as exc:
+        logger.warning("Reclaim City alerts check failed: %s", exc)
+        return []
+
+    features = payload.get("features") or []
+    alerts: list[dict[str, Any]] = []
+    for feat in features[:limit]:
+        if not isinstance(feat, dict):
+            continue
+        props = feat.get("properties") or {}
+        alerts.append(
+            {
+                "id": str(props.get("id") or len(alerts) + 1),
+                "city": str(props.get("city") or city or ""),
+                "agency": str(props.get("agency") or "Transit Authority"),
+                "type": str(props.get("type") or "service"),
+                "kind": str(props.get("kind") or "active"),
+                "severity": float(props.get("severity") or 0.3),
+                "place": str(props.get("place") or ""),
+                "text": str(props.get("text") or "Traffic advisory"),
+                "route_ids": list(props.get("route_ids") or [])[:12],
+                "source_url": props.get("source_url"),
+            }
+        )
+    return alerts
+
+
+def fetch_live_buses(
+    system: str,
+    route: Optional[str] = None,
+    limit: int = 12,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"system": system, "limit": max(1, min(limit, 30))}
+    if route:
+        params["route"] = route
+    try:
+        with httpx.Client(timeout=6.0) as client:
+            r = client.get(f"{RECLAIM_BASE_URL}/buses", params=params)
+            if r.status_code != 200:
+                return {"system": system, "matched": 0, "buses": [], "feed_age_s": None}
+            body = r.json() or {}
+            return {
+                "system": body.get("system", system),
+                "matched": int(body.get("matched") or len(body.get("buses") or [])),
+                "feed_age_s": body.get("feed_age_s"),
+                "buses": list(body.get("buses") or [])[:limit],
+                "note": body.get("note", ""),
+            }
+    except Exception as exc:
+        logger.warning("Reclaim City live buses check failed (%s): %s", system, exc)
+        return {"system": system, "matched": 0, "buses": [], "feed_age_s": None}
+
+
+def _estimate_bus_fare(duration_mins: int, sys_kind: str, transfers: int) -> int:
+    mins = max(15, int(duration_mins or 60))
+    if sys_kind == "city":
+        fare = 15 + int((mins / 60.0) * 35) + transfers * 10
+        return max(15, min(140, fare))
+    fare = 55 + int((mins / 60.0) * 118)
+    return max(80, fare)
+
+
+def _search_reclaim_buses(
+    source: str,
+    destination: str,
+    system: str = "auto",
+    departure_time: Optional[str] = None,
+    travel_date: Optional[str] = None,
+    travellers: int = 1,
+    sort_by: str = "recommended",
+    max_transfers: Optional[int] = None,
+    max_budget: Optional[float] = None,
+    preferred_departure_time: str = "any",
+    journey_type: str = "all",
+) -> dict[str, Any]:
+    if travellers < 1 or travellers > 20:
+        raise ValueError("Passenger count must be between 1 and 20.")
+
+    norm_src = _normalize_stop_name(source)
+    norm_dst = _normalize_stop_name(destination)
+    if norm_src.lower() == norm_dst.lower():
+        raise ValueError("Origin and destination bus stops/cities must be different.")
+
+    systems_catalog = fetch_bus_systems()
+    sys_meta_by_id = {str(s.get("id", "")).lower(): s for s in systems_catalog}
+    candidates, cross_note = _resolve_system_candidates(source, destination, system)
+
+    plan_payload: Optional[dict[str, Any]] = None
+    chosen_sys_id = candidates[0]
+    provider_error: Optional[str] = None
+
+    plan_params_base: dict[str, Any] = {
+        "from": norm_src,
+        "to": norm_dst,
+        "max": 8,
+    }
+    if departure_time and departure_time.strip():
+        plan_params_base["time"] = departure_time.strip()
+
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            for sys_id in candidates:
+                r = client.get(
+                    f"{RECLAIM_BASE_URL}/plan",
+                    params={**plan_params_base, "system": sys_id},
+                )
+                if r.status_code == 200:
+                    data = r.json() or {}
+                    opts = data.get("options") or []
+                    if opts or sys_id == candidates[-1]:
+                        plan_payload = data
+                        chosen_sys_id = str(data.get("system") or sys_id).lower()
+                        if opts:
+                            break
+                elif sys_id == candidates[-1] and plan_payload is None:
+                    try:
+                        err_msg = (r.json() or {}).get("error")
+                    except Exception:
+                        err_msg = f"HTTP {r.status_code}"
+                    provider_error = str(err_msg or f"HTTP {r.status_code}")
+    except httpx.TimeoutException:
+        provider_error = "Reclaim City transit API timed out; please retry in a moment."
+    except Exception as exc:
+        provider_error = f"Reclaim City transit lookup failed ({exc})."
+
+    sys_info = sys_meta_by_id.get(chosen_sys_id) or {"id": chosen_sys_id, "name": chosen_sys_id.upper(), "kind": "state"}
+    sys_name = str(sys_info.get("name") or chosen_sys_id.upper())
+    sys_kind = str(sys_info.get("kind") or "state")
+    has_live_gps = bool(sys_info.get("live_buses"))
+    map_url = str((plan_payload or {}).get("map") or sys_info.get("map") or f"https://maps.reclaim.city/{chosen_sys_id}/")
+
+    from_info = (plan_payload or {}).get("from") or {}
+    to_info = (plan_payload or {}).get("to") or {}
+    stop_warnings: list[str] = []
+    if from_info.get("warning"):
+        stop_warnings.append(str(from_info["warning"]))
+    if to_info.get("warning"):
+        stop_warnings.append(str(to_info["warning"]))
+    if cross_note:
+        stop_warnings.append(cross_note)
+
+    raw_options = (plan_payload or {}).get("options") or []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    options: list[dict[str, Any]] = []
+
+    for idx, opt in enumerate(raw_options):
+        if not isinstance(opt, dict):
+            continue
+        raw_legs = opt.get("legs") or []
+        transit_legs = [lg for lg in raw_legs if isinstance(lg, dict) and lg.get("bus")]
+        if not transit_legs:
+            continue
+
+        primary_leg = transit_legs[0]
+        last_leg = transit_legs[-1]
+        bus_nums = [str(lg.get("bus")) for lg in transit_legs if lg.get("bus")]
+        bus_number = " + ".join(bus_nums) if len(bus_nums) <= 2 else f"{bus_nums[0]} (+{len(bus_nums) - 1})"
+        route_towards = str(primary_leg.get("towards") or to_info.get("name") or norm_dst)
+        carrier_name = f"{sys_name.split('(')[0].strip()} · Towards {route_towards}"
+
+        leave = str(opt.get("leave") or primary_leg.get("board_at") or "Unavailable")
+        arrive = str(opt.get("arrive") or last_leg.get("arrive_at") or "Unavailable")
+        dur_mins = int(opt.get("total_min") or opt.get("ride_min") or 0)
+        dur_label = _format_duration_label(dur_mins) if dur_mins > 0 else "Unavailable"
+        changes = int(opt.get("changes") if opt.get("changes") is not None else max(0, len(transit_legs) - 1))
+
+        fare_pp = _estimate_bus_fare(dur_mins, sys_kind, changes)
+        total_fare = round(fare_pp * travellers, 2)
+
+        freq = primary_leg.get("every_min")
+        alt_routes = list(primary_leg.get("other_routes_same_stretch") or [])[:6]
+        normalized_legs = [
+            {
+                "leg_number": l_idx + 1,
+                "mode": "walk" if not lg.get("bus") else "bus",
+                "bus_number": str(lg.get("bus") or ""),
+                "route_name": f"Bus {lg.get('bus')} → {lg.get('towards', '')}".strip() if lg.get("bus") else f"Walk {lg.get('walk_m', '')}m",
+                "from_station": str(lg.get("board") or lg.get("role") or norm_src),
+                "to_station": str(lg.get("alight") or norm_dst),
+                "departure_time": str(lg.get("board_at") or ""),
+                "arrival_time": str(lg.get("arrive_at") or ""),
+                "stops": lg.get("stops"),
+                "walk_min": lg.get("walk_min"),
+                "walk_m": lg.get("walk_m"),
+                "every_min": lg.get("every_min"),
+            }
+            for l_idx, lg in enumerate(raw_legs)
+            if isinstance(lg, dict)
+        ]
+
+        highlights: list[str] = ["Direct Bus" if changes == 0 else f"{changes} transfer(s)"]
+        if freq:
+            highlights.append(f"Runs every ~{freq}m")
+        if alt_routes:
+            highlights.append(f"Also: {', '.join(str(x) for x in alt_routes[:3])}")
+        if has_live_gps:
+            highlights.append("Live GPS feed available")
+
+        if leave != "Unavailable" and arrive != "Unavailable" and _hhmm_to_minutes(arrive) < _hhmm_to_minutes(leave) and dur_mins > 240:
+            arr_display = f"{arrive} (+1d)"
+        else:
+            arr_display = arrive
+
+        avail_str = (
+            "GTFS timetable + Live GPS network via Reclaim City (Est. fare · no seat booking)"
+            if has_live_gps
+            else "GTFS timetable verified via Reclaim City (Est. fare · no live seat quota)"
+        )
+
+        options.append(
+            {
+                "id": f"bus-{chosen_sys_id}-{idx + 1}-{bus_nums[0]}",
+                "mode": "bus",
+                "provider": "reclaim_city_transit",
+                "system_id": chosen_sys_id,
+                "system_name": sys_name,
+                "system_kind": sys_kind,
+                "bus_number": bus_number,
+                "service_number": bus_number,
+                "identifier": bus_number,
+                "operator_name": carrier_name,
+                "carrier_name": carrier_name,
+                "origin_station": str(primary_leg.get("board") or from_info.get("name") or norm_src),
+                "origin_name": str(primary_leg.get("board") or from_info.get("name") or norm_src),
+                "origin_code": chosen_sys_id.upper(),
+                "destination_station": str(last_leg.get("alight") or to_info.get("name") or norm_dst),
+                "destination_name": str(last_leg.get("alight") or to_info.get("name") or norm_dst),
+                "destination_code": chosen_sys_id.upper(),
+                "via": "Direct RTC / Bus Corridor" if changes == 0 else f"{changes} transfer ({' → '.join(bus_nums)})",
+                "travel_date": travel_date or datetime.now(timezone.utc).date().isoformat(),
+                "departure_time": leave,
+                "arrival_time": arr_display,
+                "duration_minutes": dur_mins,
+                "duration_label": dur_label,
+                "walk_minutes": int(opt.get("walk_min") or 0),
+                "wait_minutes": int(opt.get("wait_min") or 0),
+                "ride_minutes": int(opt.get("ride_min") or dur_mins),
+                "transfers": changes,
+                "stops": changes,
+                "frequency_mins": freq,
+                "other_routes": alt_routes,
+                "bus_type": "City AC / Non-AC" if sys_kind == "city" else "RTC Express",
+                "bus_type_key": "ac_seater" if sys_kind == "city" else "non_ac",
+                "cabin_or_class": "City AC / Non-AC" if sys_kind == "city" else "RTC Express",
+                "selected_class": "City AC / Non-AC" if sys_kind == "city" else "RTC Express",
+                "available_classes": ["Ordinary / Express", "Super Luxury / AC"] if sys_kind == "state" else ["Non-AC", "AC"],
+                "fare_per_person": float(fare_pp),
+                "total_fare": total_fare,
+                "currency": "INR",
+                "availability": avail_str,
+                "availability_status": avail_str,
+                "legs": normalized_legs,
+                "highlights": highlights,
+                "map_url": str(primary_leg.get("map") or map_url),
+                "live_gps_available": has_live_gps,
+                "is_live": True,
+                "is_bookable": False,
+                "booking_url": None,
+                "data_source": "reclaim_city_transit",
+                "verification_status": "live",
+                "last_updated": now_iso,
+            }
+        )
+
+    filtered: list[dict[str, Any]] = []
+    for opt in options:
+        if max_transfers is not None and opt["transfers"] > max_transfers:
+            continue
+        if journey_type == "direct" and opt["transfers"] > 0:
+            continue
+        if journey_type == "connecting" and opt["transfers"] == 0:
+            continue
+        if max_budget is not None and opt["total_fare"] > max_budget:
+            continue
+        if not _matches_time_window(opt["departure_time"], preferred_departure_time):
+            continue
+        filtered.append(opt)
+
+    if sort_by in {"cheapest", "lowest_fare"}:
+        filtered.sort(key=lambda x: (x["fare_per_person"] or 10**9, x["duration_minutes"]))
+    elif sort_by in {"fastest", "duration"}:
+        filtered.sort(key=lambda x: (x["duration_minutes"], x["transfers"]))
+    elif sort_by == "departure_time":
+        filtered.sort(key=lambda x: _hhmm_to_minutes(x["departure_time"]))
+    elif sort_by == "arrival_time":
+        filtered.sort(key=lambda x: _hhmm_to_minutes(x["arrival_time"]))
+    elif sort_by == "fewest_transfers":
+        filtered.sort(key=lambda x: (x["transfers"], x["duration_minutes"]))
+    else:
+        filtered.sort(key=lambda x: (x["transfers"], x["duration_minutes"], x["fare_per_person"] or 0))
+
+    live_fleet = fetch_live_buses(chosen_sys_id, limit=8) if has_live_gps else {"system": chosen_sys_id, "matched": 0, "buses": []}
+    alerts = fetch_transit_alerts(system=chosen_sys_id, city=str(sys_info.get("city") or "").lower() or None, limit=6)
+
+    if provider_error:
+        notice = provider_error
+    elif filtered:
+        notice = (
+            f"Live GTFS bus schedules fetched from Reclaim City ({sys_name}). "
+            f"{'Live GPS telemetry active on this network; fares are transparent estimates.' if has_live_gps else 'Fares are transparent RTC distance estimates.'}"
+        )
+    else:
+        notice = (
+            f"Reclaim City queried {sys_name} for {norm_src} → {norm_dst} and returned no matching route under current filters. "
+            "Try picking the exact State RTC network or hub cities (e.g. Bengaluru → Mysuru on KSRTC, Coimbatore → Ooty on TNSTC)."
+        )
+
+    eff_date = travel_date or datetime.now(timezone.utc).date().isoformat()
+    return {
+        "origin": source,
+        "source": source,
+        "destination": destination,
+        "normalized_source": from_info.get("name") or norm_src,
+        "normalized_destination": to_info.get("name") or norm_dst,
+        "system_id": chosen_sys_id,
+        "system_name": sys_name,
+        "system_kind": sys_kind,
+        "map_url": map_url,
+        "travellers": travellers,
+        "travel_date": eff_date,
+        "bus_type": "any",
+        "data_source": "reclaim_city_transit",
+        "verification_status": "live" if provider_error is None else "demo",
+        "is_live": provider_error is None,
+        "live_gps_available": has_live_gps,
+        "live_fleet": live_fleet,
+        "alerts": alerts,
+        "stop_warnings": stop_warnings,
+        "connectivity_note": cross_note,
+        "provider_error": provider_error,
+        "notice": notice,
+        "last_updated": now_iso,
+        "journeys": filtered,
+        "buses": filtered,
+    }
+
+
+def search_buses(
+    source: str,
+    destination: str,
+    travel_date: Optional[str] = None,
+    travellers: int = 1,
+    bus_type: str = "any",
+    max_budget: Optional[float] = None,
+    preferred_departure_time: str = "any",
+    journey_type: str = "all",
+    sort_by: str = "recommended",
+    system: Optional[str] = None,
+    departure_time: Optional[str] = None,
+    max_transfers: Optional[int] = None,
+    include_live_transit: bool = False,
+) -> dict[str, Any]:
+    """
+    Unified bus discovery entrypoint:
+    - Reclaim City live GTFS & GPS network search when `include_live_transit=True` or a specific RTC/city `system` (or `departure_time`) is specified.
+    - Intercity highway/sleeper coach corridor discovery (`BUS_API_KEY` / demo corridors) otherwise.
+    """
+    use_reclaim = (
+        include_live_transit
+        or (system is not None and bool(system.strip()))
+        or bool(departure_time and departure_time.strip())
+    )
+    if use_reclaim:
+        return _search_reclaim_buses(
+            source=source,
+            destination=destination,
+            system=system or "auto",
+            departure_time=departure_time,
+            travel_date=travel_date,
+            travellers=travellers,
+            sort_by=sort_by,
+            max_transfers=max_transfers,
+            max_budget=max_budget,
+            preferred_departure_time=preferred_departure_time,
+            journey_type=journey_type,
+        )
+
+    eff_date = travel_date or datetime.now(timezone.utc).date().isoformat()
+    return _search_intercity_buses(
+        source=source,
+        destination=destination,
+        travel_date=eff_date,
+        travellers=travellers,
+        bus_type=bus_type,
+        max_budget=max_budget,
+        preferred_departure_time=preferred_departure_time,
+        journey_type=journey_type,
+        sort_by=sort_by,
+    )

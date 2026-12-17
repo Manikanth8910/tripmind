@@ -607,7 +607,11 @@ class ItineraryAgent:
         consumed: set[str] = set()
         order_idx = 0
 
-        ordered_cluster = list(cluster_spots)
+        user_forced = [s for s in fallback_spots if s.get("user_included")]
+        user_forced_names = {s.get("name") for s in user_forced}
+        ordered_cluster = user_forced + [
+            c for c in cluster_spots if c.get("name") not in user_forced_names
+        ]
         pool = ordered_cluster + [
             s
             for s in fallback_spots
@@ -668,7 +672,7 @@ class ItineraryAgent:
                     continue
                 clat = float(cand.get("lat") or prev_lat)
                 clon = float(cand.get("lon") or prev_lon)
-                if order_idx > 0 and haversine_km(prev_lat, prev_lon, clat, clon) > 34.0:
+                if order_idx > 0 and not cand.get("user_included") and haversine_km(prev_lat, prev_lon, clat, clon) > 34.0:
                     continue
                 if _fits_opening_hours(cand.get("opening_hours", "07:00-18:30"), start_m, end_m):
                     chosen_spot = cand
@@ -681,7 +685,7 @@ class ItineraryAgent:
                         continue
                     clat = float(cand.get("lat") or prev_lat)
                     clon = float(cand.get("lon") or prev_lon)
-                    if order_idx > 0 and haversine_km(prev_lat, prev_lon, clat, clon) > 34.0:
+                    if order_idx > 0 and not cand.get("user_included") and haversine_km(prev_lat, prev_lon, clat, clon) > 34.0:
                         continue
                     chosen_spot = cand
                     break

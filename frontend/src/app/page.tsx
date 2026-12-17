@@ -16,7 +16,7 @@ import {
 import { Button, EditorialImage, NumericInput, SectionLabel } from "@/components/ui/primitives";
 import { apiRequest } from "@/lib/api";
 import { EDITORIAL_IMAGERY, getDestinationImage } from "@/lib/imagery";
-import { formatINR } from "@/lib/utils";
+import { MAX_TRAVEL_DATE, MIN_FALLBACK_TRAVEL_DATE, formatINR, validateIsoDate } from "@/lib/utils";
 
 interface PublicDestination {
   id: number;
@@ -70,13 +70,17 @@ export default function LandingPage() {
 
   const handleHeroSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    const safeOrigin = heroOrigin.trim() || "Hyderabad";
+    const safeDest = heroDestination.trim() || "Ooty";
     const params = new URLSearchParams({
-      origin: heroOrigin,
-      destination: heroDestination,
-      date: heroDate,
-      travellers: String(heroTravellers),
+      origin: safeOrigin,
+      destination: safeDest,
+      travellers: String(Math.max(1, heroTravellers)),
       tier: heroTier,
     });
+    if (!validateIsoDate(heroDate)) {
+      params.set("date", heroDate);
+    }
     router.push(`/planner?${params.toString()}`);
   };
 
@@ -238,6 +242,8 @@ export default function LandingPage() {
                     <Calendar className="h-3.5 w-3.5 text-[#D8B491] shrink-0" />
                     <input
                       type="date"
+                      min={MIN_FALLBACK_TRAVEL_DATE}
+                      max={MAX_TRAVEL_DATE}
                       value={heroDate}
                       onChange={(e) => setHeroDate(e.target.value)}
                       className="w-full bg-transparent text-sm text-[#FFFCF5] focus:outline-none [color-scheme:dark]"
@@ -477,13 +483,13 @@ export default function LandingPage() {
               <Link href="/intelligence">
                 <Button variant="primary" size="md">
                   <Brain className="h-4 w-4" />
-                  Run Before/After Demo
+                  Explore Travel Twin
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </Link>
               <Link href="/auth">
                 <Button variant="outline" size="md">
-                  Try Demo Account
+                  Sign In / Create Account
                 </Button>
               </Link>
             </div>
@@ -651,7 +657,7 @@ export default function LandingPage() {
                 <p className="uppercase tracking-[0.16em] text-[10px] text-[#D8B491]">Workspace</p>
                 <Link href="/dashboard" className="block hover:text-white">Personal Journal</Link>
                 <Link href="/groups" className="block hover:text-white">Group Travel</Link>
-                <Link href="/auth" className="block hover:text-white">Sign In / Demo</Link>
+                <Link href="/auth" className="block hover:text-white">Sign In / Register</Link>
               </div>
             </div>
 

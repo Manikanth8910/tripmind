@@ -5,8 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import auth, budget, dashboard, discovery, disruptions, groups, itinerary, memory, trips
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine, run_schema_migrations
-from app.core.security import hash_password
-from app.models.db_models import Destination, TravelProfile, User
+from app.models.db_models import Destination
 from app.services.seed_data import SEED_DESTINATIONS
 
 settings = get_settings()
@@ -30,30 +29,6 @@ def _seed_initial_data():
                 if dest_data.get("gallery_urls") and existing.gallery_urls != dest_data["gallery_urls"]:
                     existing.gallery_urls = dest_data["gallery_urls"]
 
-        # Seed a convenient demo account for immediate testing if not present
-        demo_email = "demo@tripmind.ai"
-        if not db.query(User).filter(User.email == demo_email).first():
-            demo_user = User(
-                email=demo_email,
-                name="Aarav Sharma",
-                hashed_password=hash_password("DemoPass123!"),
-                home_city="Hyderabad",
-            )
-            db.add(demo_user)
-            db.flush()
-            db.add(
-                TravelProfile(
-                    user_id=demo_user.id,
-                    preferred_transportation="train",
-                    budget_preference="balanced",
-                    accommodation_preference="boutique_hotel",
-                    food_preferences=["South Indian", "Local Cafe"],
-                    interests=["Nature", "Mountains", "Historical"],
-                    comfort_preferences=["Walkable stays", "Low transfer friction"],
-                    preferred_travel_pace="moderate",
-                    accessibility_requirements="",
-                )
-            )
         db.commit()
     finally:
         db.close()
@@ -77,6 +52,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
+    allow_origin_regex=settings.ALLOWED_ORIGIN_REGEX or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

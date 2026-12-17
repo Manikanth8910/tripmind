@@ -5,11 +5,17 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
+  BellRing,
   Brain,
   CheckCircle2,
   Clock,
+  Plane,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
+  Ticket,
+  Train,
+  Trash2,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import {
@@ -36,6 +42,30 @@ interface TripOption {
   start_date?: string;
   days?: number;
   status?: string;
+}
+
+interface BookedTicketItem {
+  id: number;
+  trip_id: number | null;
+  trip_title?: string | null;
+  mode: "train" | "flight" | "bus" | "hotel";
+  carrier_name: string;
+  service_number: string;
+  booking_ref: string;
+  origin_station: string;
+  destination_station: string;
+  travel_date: string;
+  scheduled_departure: string;
+  scheduled_arrival: string;
+  seat_or_class: string;
+  ticket_cost: number;
+  booking_status: "confirmed" | "delayed" | "cancelled";
+  delay_minutes: number;
+  delay_reason: string;
+  delay_source: string;
+  is_simulated_delay: boolean;
+  disruption_id: number | null;
+  last_checked_at?: string | null;
 }
 
 interface RecoveryPlan {
@@ -125,8 +155,28 @@ function RescueContent() {
   const [affectedDay, setAffectedDay] = useState(1);
   const [loading, setLoading] = useState(false);
   const [selectingPlanId, setSelectingPlanId] = useState<number | null>(null);
+  const [bookedTickets, setBookedTickets] = useState<BookedTicketItem[]>([]);
+  const [checkingDelays, setCheckingDelays] = useState(false);
+  const [bookingTicketBusy, setBookingTicketBusy] = useState(false);
+  const [ticketSignalingId, setTicketSignalingId] = useState<number | null>(null);
+  const [showAddTicketForm, setShowAddTicketForm] = useState(false);
+  const [tkMode, setTkMode] = useState<"train" | "flight" | "bus" | "hotel">("train");
+  const [tkCarrier, setTkCarrier] = useState("");
+  const [tkServiceNo, setTkServiceNo] = useState("");
+  const [tkRef, setTkRef] = useState("");
+  const [tkCost, setTkCost] = useState(1800);
+  const [notifPerm, setNotifPerm] = useState<string>("default");
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const loadBookings = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ tickets: BookedTicketItem[] }>("/api/bookings");
+      setBookedTickets(res.tickets || []);
+    } catch {
+      // Non-blocking on initial render
+    }
+  }, []);
 
   const loadDisruptions = useCallback(async () => {
     try {
@@ -154,7 +204,216 @@ function RescueContent() {
       })
       .catch(() => {});
     loadDisruptions();
-  }, [searchParams, loadDisruptions]);
+    loadBookings();
+    if (typeof window !== "undefined" && "Notification" in window) {
+      setNotifPerm(window.Notification.permission);
+    }
+  }, [searchParams, loadDisruptions, loadBookings]);
+
+  const notifyBrowserIfPermitted = (heading: string, bodyText: string) => {
+    if (
+      typeof window !== "undefined" &&
+      "Notification" in window &&
+      window.Notification.permission === "granted"
+    ) {
+      try {
+        new window.Notification(heading, { body: bodyText });
+      } catch {
+        // Ignore browser notification errors in restricted panes
+      }
+    }
+  };
+
+  const handleRequestBrowserAlerts = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setError("Browser push notifications are unavailable here; in-app alerts remain active.");
+      return;
+    }
+    const res = await window.Notification.requestPermission();
+    setNotifPerm(res);
+    if (res === "granted") {
+      setToast("Browser delay alerts enabled — newly detected delays will notify you here too.");
+    }
+  };
+
+  const handleQuickTrackRecommendedTicket = async () => {
+    if (!selectedTripId) {
+      setError("Create or select a planned trip first.");
+      return;
+    }
+    setBookingTicketBusy(true);
+    setError(null);
+    setToast(null);
+    try {
+      const res = await apiRequest<{ ticket: BookedTicketItem; monitor?: { newly_alerted?: BookedTicketItem[] } }>(
+        `/api/trips/${selectedTripId}/bookings`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            use_recommended: true,
+            mode: tkMode,
+            booking_ref: tkRef.trim(),
+          }),
+        }
+      );
+      setTkRef("");
+      await Promise.all([loadBookings(), loadDisruptions()]);
+      const newlyAlerted = res.monitor?.newly_alerted || [];
+      if (newlyAlerted.length > 0) {
+        notifyBrowserIfPermitted(
+          "TripMind Ticket Alert",
+          `${res.ticket.carrier_name} flagged with a delay advisory — recovery options ready.`
+        );
+      }
+      setToast(
+        `Ticket "${res.ticket.carrier_name}" saved to Delay Monitor — TripMind will alert you if delays occur.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add ticket to monitor.");
+    } finally {
+      setBookingTicketBusy(false);
+    }
+  };
+
+  const handleAddCustomTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTripId) {
+      setError("Select a planned trip first.");
+      return;
+    }
+    if (tkCarrier.trim().length < 2) {
+      setError("Carrier / train / airline name must be at least 2 characters.");
+      return;
+    }
+    setBookingTicketBusy(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ ticket: BookedTicketItem }>(
+        `/api/trips/${selectedTripId}/bookings`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            use_recommended: false,
+            mode: tkMode,
+            carrier_name: tkCarrier.trim(),
+            service_number: tkServiceNo.trim(),
+            booking_ref: tkRef.trim(),
+            ticket_cost: tkCost,
+          }),
+        }
+      );
+      setTkCarrier("");
+      setTkServiceNo("");
+      setTkRef("");
+      setShowAddTicketForm(false);
+      await Promise.all([loadBookings(), loadDisruptions()]);
+      setToast(`Confirmed & tracking ${res.ticket.carrier_name} (${res.ticket.travel_date}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to track ticket.");
+    } finally {
+      setBookingTicketBusy(false);
+    }
+  };
+
+  const handleCheckAllTicketDelays = async () => {
+    setCheckingDelays(true);
+    setError(null);
+    setToast(null);
+    try {
+      const res = await apiRequest<{
+        monitored_count: number;
+        delayed_count: number;
+        newly_alerted: BookedTicketItem[];
+      }>("/api/bookings/check-delays", { method: "POST" });
+      await Promise.all([loadBookings(), loadDisruptions()]);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tripmind:alerts-updated"));
+      }
+      if (res.newly_alerted && res.newly_alerted.length > 0) {
+        const first = res.newly_alerted[0];
+        notifyBrowserIfPermitted(
+          `Delay Detected: ${first.carrier_name}`,
+          `+${first.delay_minutes}m delay reported. Cascading recovery alternatives generated.`
+        );
+        setToast(
+          `Alert: ${res.newly_alerted.length} ticket delay(s) detected and recovery plans generated.`
+        );
+      } else {
+        setToast(
+          `Checked ${res.monitored_count} booked ticket(s) — ${
+            res.delayed_count > 0
+              ? `${res.delayed_count} active delay alert(s) already in Rescue Centre.`
+              : "all tracked bookings currently on schedule."
+          }`
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Delay scan failed.");
+    } finally {
+      setCheckingDelays(false);
+    }
+  };
+
+  const handleTicketDelaySignal = async (
+    ticket: BookedTicketItem,
+    signalStatus: "delayed" | "cancelled" | "on_time",
+    mins: number
+  ) => {
+    setTicketSignalingId(ticket.id);
+    setError(null);
+    setToast(null);
+    try {
+      const res = await apiRequest<{ disruption_id?: number; ticket: BookedTicketItem }>(
+        `/api/bookings/${ticket.id}/delay-signal`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            status: signalStatus,
+            delay_minutes: mins,
+            reason:
+              signalStatus === "on_time"
+                ? ""
+                : signalStatus === "cancelled"
+                ? `${ticket.carrier_name} service cancelled before departure — urgent rebooking required.`
+                : `${ticket.carrier_name} (${ticket.service_number || ticket.mode.toUpperCase()}) running ${mins} minutes late; onward connections & hotel check-in impacted.`,
+            is_simulated: true,
+            affected_day: 1,
+          }),
+        }
+      );
+      await Promise.all([loadBookings(), loadDisruptions()]);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tripmind:alerts-updated"));
+      }
+      if (signalStatus !== "on_time") {
+        notifyBrowserIfPermitted(
+          `${signalStatus === "cancelled" ? "Ticket Cancelled" : `Delay Alert (+${mins}m)`}: ${ticket.carrier_name}`,
+          "Cascading itinerary impact and recovery alternatives generated in Rescue Centre."
+        );
+        setToast(
+          `Auto-alert raised for ${ticket.carrier_name} (+${mins}m) with cascading impact & recovery plans ready below.`
+        );
+        if (res.disruption_id) {
+          setMatrixViewIds((prev) => ({ ...prev, [res.disruption_id!]: true }));
+        }
+      } else {
+        setToast(`Cleared delay alert on ${ticket.carrier_name}.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update ticket delay status.");
+    } finally {
+      setTicketSignalingId(null);
+    }
+  };
+
+  const handleDeleteBooking = async (bookingId: number) => {
+    try {
+      await apiRequest(`/api/bookings/${bookingId}`, { method: "DELETE" });
+      await loadBookings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove booked ticket.");
+    }
+  };
 
   const handleReportAndRecover = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -223,6 +482,215 @@ function RescueContent() {
 
       {error && <StatusNotice type="error" message={error} />}
       {toast && <StatusNotice type="success" message={toast} />}
+
+      {/* Booked Tickets & Automated Delay Monitor */}
+      <Card className="p-6 space-y-5 border-[#D5C5AA] bg-[#FFFCF5]">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E6DDCF] pb-4">
+          <div>
+            <SectionLabel>Booked Tickets &amp; Delay Watch</SectionLabel>
+            <h3 className="type-card-heading text-[#30251F] mt-1 flex items-center gap-2">
+              <Ticket className="h-4 w-4 text-[#A77B55]" />
+              Automatic Delay Alerts for Your Planned &amp; Booked Tickets ({bookedTickets.length})
+            </h3>
+            <p className="text-xs text-[#75675A] mt-1">
+              Track confirmed trains, flights, or stays on any planned trip. Live delay telemetry &amp; severe weather advisories automatically raise an alert banner, update the Navbar Bell, and pre-compute recovery plans.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {notifPerm !== "granted" && (
+              <Button size="sm" variant="outline" onClick={handleRequestBrowserAlerts}>
+                <BellRing className="h-3.5 w-3.5" /> Enable Browser Alerts
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleCheckAllTicketDelays}
+              disabled={checkingDelays}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingDelays ? "animate-spin" : ""}`} />
+              {checkingDelays ? "Scanning Delays..." : "Check Delays Now"}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={handleQuickTrackRecommendedTicket}
+              disabled={bookingTicketBusy || !selectedTripId}
+            >
+              <Ticket className="h-3.5 w-3.5" />
+              {bookingTicketBusy ? "Booking..." : "+ Confirm Trip Ticket"}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setShowAddTicketForm((v) => !v)}
+            >
+              {showAddTicketForm ? "Hide Custom Form" : "Custom PNR / Flight"}
+            </Button>
+          </div>
+        </div>
+
+        {showAddTicketForm && (
+          <form
+            onSubmit={handleAddCustomTicket}
+            className="p-4 rounded-2xl bg-[#F8F4EA] border border-[#E6DDCF] grid sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end text-xs"
+          >
+            <div>
+              <label className="block text-[#75675A] mb-1">Mode</label>
+              <Select
+                value={tkMode}
+                onChange={(e) => setTkMode(e.target.value as "train" | "flight" | "bus" | "hotel")}
+                className="h-10"
+              >
+                <option value="train">Train</option>
+                <option value="flight">Flight</option>
+                <option value="bus">Bus</option>
+                <option value="hotel">Hotel</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-[#75675A] mb-1">Carrier / Train / Airline</label>
+              <Input
+                placeholder="e.g. Sabari Express"
+                value={tkCarrier}
+                onChange={(e) => setTkCarrier(e.target.value)}
+                className="h-10"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-[#75675A] mb-1">Train / Flight No.</label>
+              <Input
+                placeholder="e.g. 12785 or 6E-612"
+                value={tkServiceNo}
+                onChange={(e) => setTkServiceNo(e.target.value)}
+                className="h-10"
+              />
+            </div>
+            <div>
+              <label className="block text-[#75675A] mb-1">PNR / Booking Ref</label>
+              <Input
+                placeholder="e.g. PNR849201"
+                value={tkRef}
+                onChange={(e) => setTkRef(e.target.value)}
+                className="h-10"
+              />
+            </div>
+            <div>
+              <label className="block text-[#75675A] mb-1">Ticket Fare ₹</label>
+              <NumericInput
+                min={0}
+                max={10_000_000}
+                fallback={1500}
+                value={tkCost}
+                onValueChange={setTkCost}
+                className="h-10"
+              />
+            </div>
+            <Button type="submit" size="sm" variant="primary" disabled={bookingTicketBusy} className="h-10 w-full">
+              {bookingTicketBusy ? "Saving..." : "Save & Monitor"}
+            </Button>
+          </form>
+        )}
+
+        {bookedTickets.length === 0 ? (
+          <div className="p-5 rounded-2xl border border-dashed border-[#D5C5AA] bg-[#F1EBDD]/50 text-xs text-[#75675A] flex flex-wrap items-center justify-between gap-3">
+            <span>
+              No booked tickets tracked yet. Select a planned trip below and click{" "}
+              <strong className="text-[#30251F]">+ Confirm Trip Ticket</strong> to attach its transport and activate automatic delay alerts.
+            </span>
+          </div>
+        ) : (
+          <div className="grid md:grid-cols-2 gap-3.5 text-xs">
+            {bookedTickets.map((t) => {
+              const isAlert = t.booking_status === "delayed" || t.booking_status === "cancelled" || t.delay_minutes > 0;
+              return (
+                <div
+                  key={t.id}
+                  className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 ${
+                    isAlert
+                      ? "bg-[#F8EAE6] border-[#E5C7C0]"
+                      : "bg-[#F8F4EA] border-[#E6DDCF]"
+                  }`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={isAlert ? "rose" : "olive"}>
+                          {t.booking_status === "cancelled"
+                            ? "CANCELLED"
+                            : t.delay_minutes > 0
+                            ? `DELAYED +${t.delay_minutes}M`
+                            : "CONFIRMED · MONITORED"}
+                        </Badge>
+                        {t.booking_ref && <Badge variant="default">PNR {t.booking_ref}</Badge>}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBooking(t.id)}
+                        className="text-[#8F4133] hover:opacity-75 cursor-pointer"
+                        title="Remove ticket from monitor"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <p className="font-semibold text-sm text-[#30251F] flex items-center gap-1.5">
+                      {t.mode === "flight" ? (
+                        <Plane className="h-3.5 w-3.5 text-[#A77B55]" />
+                      ) : (
+                        <Train className="h-3.5 w-3.5 text-[#A77B55]" />
+                      )}
+                      {t.carrier_name}
+                      {t.service_number ? ` (#${t.service_number})` : ""}
+                    </p>
+                    <p className="text-[#75675A] tabular-nums">
+                      {t.origin_station} → {t.destination_station} · {t.travel_date}
+                      {t.scheduled_departure ? ` · Dep ${t.scheduled_departure}` : ""}
+                      {t.seat_or_class ? ` · ${t.seat_or_class}` : ""}
+                    </p>
+                    {t.delay_reason && (
+                      <p className="text-[#7A3427] font-medium leading-snug">{t.delay_reason}</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#D5C5AA]/60">
+                    {t.disruption_id && isAlert && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          setMatrixViewIds((prev) => ({ ...prev, [t.disruption_id!]: true }));
+                          document.getElementById(`disruption-${t.disruption_id}`)?.scrollIntoView({ behavior: "smooth" });
+                        }}
+                      >
+                        View Auto-Recovery Plans ↓
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={ticketSignalingId === t.id}
+                      onClick={() => handleTicketDelaySignal(t, "delayed", 120)}
+                    >
+                      Simulate +120m Delay
+                    </Button>
+                    {isAlert && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={ticketSignalingId === t.id}
+                        onClick={() => handleTicketDelaySignal(t, "on_time", 0)}
+                      >
+                        Mark On-Time
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
 
       <div className="grid lg:grid-cols-12 gap-6 items-start">
         {/* Report Disruption Panel */}

@@ -9,6 +9,8 @@ settings = get_settings()
 
 def _create_engine_with_fallback():
     db_url = settings.DATABASE_URL
+    if db_url.startswith("postgres://"):
+        db_url = "postgresql://" + db_url[len("postgres://") :]
     if db_url.startswith("sqlite"):
         return create_engine(
             db_url,
@@ -43,6 +45,9 @@ def run_schema_migrations() -> None:
     existing_tables = set(inspector.get_table_names())
 
     alter_statements: list[tuple[str, str, str]] = [
+        ("users", "auth_provider", "VARCHAR(30) DEFAULT 'local'"),
+        ("users", "google_sub", "VARCHAR(255)"),
+        ("users", "avatar_url", "VARCHAR(500)"),
         ("travel_profiles", "preferred_departure_time", "VARCHAR(40) DEFAULT 'any'"),
         ("travel_profiles", "preferred_train_class", "VARCHAR(20) DEFAULT '3A'"),
         ("travel_profiles", "preferred_flight_cabin", "VARCHAR(40) DEFAULT 'economy'"),
@@ -166,7 +171,21 @@ def run_schema_migrations() -> None:
                 except Exception as exc:
                     logger.warning("Could not make travel_feedback.trip_id nullable: %s", exc)
 
-        # Backfill NULL defaults on newly added travel_profiles & trips columns
+        # Backfill NULL defaults on users, travel_profiles & trips columns
+        if "users" in existing_tables:
+            try:
+                conn.execute(
+                    text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)")
+                )
+            except Exception as exc:
+                logger.warning("Could not ensure ix_users_google_sub index: %s", exc)
+            try:
+                conn.execute(
+                    text("UPDATE users SET auth_provider = 'local' WHERE auth_provider IS NULL")
+                )
+            except Exception:
+                pass
+
         if "trips" in existing_tables:
             for col_name, sql_default in (
                 ("is_multi_destination", "0"),

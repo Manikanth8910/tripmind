@@ -140,6 +140,14 @@ export const PRIMARY_NAV_CATEGORIES: PrimaryCategory[] = [
         keywords: ["trains", "irctc", "corridor", "classes", "running days", "transportation", "travel tools"],
       },
       {
+        id: "bus-intelligence",
+        label: "Bus Intelligence",
+        href: "/buses",
+        description: "State RTC & city bus schedules, live GPS fleets & traffic alerts via Reclaim City",
+        matchPath: "/buses",
+        keywords: ["bus", "ksrtc", "tnstc", "apsrtc", "tgsrtc", "bmtc", "mtc", "reclaim"],
+      },
+      {
         id: "rescue-centre",
         label: "Rescue Centre",
         href: "/rescue",
@@ -246,6 +254,7 @@ export function resolveActiveCategory(
   if (
     pathname.startsWith("/budget") ||
     pathname.startsWith("/railways") ||
+    pathname.startsWith("/buses") ||
     pathname.startsWith("/rescue") ||
     pathname.startsWith("/recovery")
   ) {

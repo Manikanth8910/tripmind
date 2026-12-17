@@ -17,10 +17,14 @@ import {
   StatusNotice,
 } from "@/components/ui/primitives";
 import { apiRequest, clearAuthSession, setAuthSession, getToken } from "@/lib/api";
+import { formatProviderSourceLabel } from "@/lib/utils";
 
 interface PreferencesPayload {
   name: string;
+  email?: string;
   home_city: string;
+  auth_provider?: string;
+  avatar_url?: string | null;
   preferred_transportation: string;
   budget_preference: string;
   accommodation_preference: string;
@@ -68,6 +72,8 @@ function SettingsContent() {
   const activeTab = searchParams.get("tab") || "profile";
 
   const [name, setName] = useState("");
+  const [accountEmail, setAccountEmail] = useState("");
+  const [authProvider, setAuthProvider] = useState("local");
   const [homeCity, setHomeCity] = useState("Hyderabad");
   const [transport, setTransport] = useState("train");
   const [budgetPref, setBudgetPref] = useState("balanced");
@@ -103,6 +109,8 @@ function SettingsContent() {
     apiRequest<PreferencesPayload>("/api/profile/travel-preferences")
       .then((res) => {
         setName(res.name || "");
+        setAccountEmail(res.email || "");
+        setAuthProvider(res.auth_provider || "local");
         setHomeCity(res.home_city || "Hyderabad");
         setTransport(res.preferred_transportation || "train");
         setBudgetPref(res.budget_preference || "balanced");
@@ -305,6 +313,23 @@ function SettingsContent() {
                       value={tripDurationDays}
                       onValueChange={setTripDurationDays}
                     />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-[#75675A] mb-1">
+                      Sign-In Method &amp; Account Email
+                    </label>
+                    <div className="rounded-xl border border-[#D5C5AA]/80 bg-[#F1EBDD]/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-[#30251F] font-medium">
+                        {accountEmail || "Signed-in account"}
+                      </span>
+                      <Badge variant={authProvider.includes("google") ? "olive" : "default"}>
+                        {authProvider === "google"
+                          ? "Google Sign-In"
+                          : authProvider === "local+google"
+                          ? "Email + Google Linked"
+                          : "Email & Password"}
+                      </Badge>
+                    </div>
                   </div>
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-medium text-[#75675A] mb-1">
@@ -612,31 +637,45 @@ function SettingsContent() {
               <>
                 <div className="p-3.5 rounded-xl bg-[#F1EBDD]/75 border border-[#D5C5AA]/80 flex justify-between items-center">
                   <span className="font-medium text-[#30251F]">LLM Provider</span>
-                  <Badge variant="olive">{String(integrations.llm_mode)}</Badge>
+                  <Badge variant="olive">{formatProviderSourceLabel(String(integrations.llm_mode))}</Badge>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#F1EBDD]/75 border border-[#D5C5AA]/80 flex justify-between items-center">
                   <span className="font-medium text-[#30251F]">Hindsight Memory</span>
-                  <Badge variant="olive">{String(integrations.hindsight_mode)}</Badge>
+                  <Badge variant="olive">{formatProviderSourceLabel(String(integrations.hindsight_mode))}</Badge>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#F1EBDD]/75 border border-[#D5C5AA]/80 flex justify-between items-center">
                   <span className="font-medium text-[#30251F]">Railways Feed</span>
-                  <Badge variant="amber">{String(integrations.railway_mode)}</Badge>
+                  <Badge variant={String(integrations.railway_mode) === "demo_mode" ? "amber" : "olive"}>
+                    {formatProviderSourceLabel(String(integrations.railway_mode))}
+                  </Badge>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#F1EBDD]/75 border border-[#D5C5AA]/80 flex justify-between items-center">
                   <span className="font-medium text-[#30251F]">Flights Feed</span>
                   <Badge variant={String(integrations.flight_mode) === "demo_mode" ? "amber" : "olive"}>
-                    {String(integrations.flight_mode || "demo_mode")}
+                    {formatProviderSourceLabel(String(integrations.flight_mode || "demo_mode"))}
                   </Badge>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#F1EBDD]/75 border border-[#D5C5AA]/80 flex justify-between items-center">
                   <span className="font-medium text-[#30251F]">Accommodations</span>
                   <Badge variant={String(integrations.accommodation_mode) === "demo_estimate" ? "amber" : "olive"}>
-                    {String(integrations.accommodation_mode || "demo_estimate")}
+                    {formatProviderSourceLabel(String(integrations.accommodation_mode || "demo_estimate"))}
+                  </Badge>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#F1EBDD]/75 border border-[#D5C5AA]/80 flex justify-between items-center">
+                  <span className="font-medium text-[#30251F]">Google Sign-In</span>
+                  <Badge
+                    variant={
+                      String(integrations.google_auth_mode) === "not_configured"
+                        ? "amber"
+                        : "olive"
+                    }
+                  >
+                    {formatProviderSourceLabel(String(integrations.google_auth_mode || "not_configured"))}
                   </Badge>
                 </div>
                 <div className="p-3.5 rounded-xl bg-[#F1EBDD]/75 border border-[#D5C5AA]/80 flex justify-between items-center">
                   <span className="font-medium text-[#30251F]">Weather Feed</span>
-                  <Badge variant="default">{String(integrations.weather_mode)}</Badge>
+                  <Badge variant="default">{formatProviderSourceLabel(String(integrations.weather_mode))}</Badge>
                 </div>
               </>
             ) : (

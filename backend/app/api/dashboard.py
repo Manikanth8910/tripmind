@@ -10,11 +10,13 @@ from app.models.db_models import (
     LearningEvent,
     MemoryRecord,
     SavedDestination,
+    TicketBooking,
     Trip,
     User,
 )
 from app.services.hindsight_service import hindsight_service
 from app.services.persistence_service import persistence_service
+from app.services.ticket_monitor_service import serialize_ticket
 
 router = APIRouter(tags=["Dashboard"])
 
@@ -93,6 +95,17 @@ def get_dashboard(
     ]
     recent_searches = persistence_service.get_user_recent_searches(db, current_user.id, limit=6)
     saved_journeys = persistence_service.get_user_selected_journeys(db, current_user.id, limit=6)
+    booked_tickets = (
+        db.query(TicketBooking)
+        .filter(TicketBooking.user_id == current_user.id)
+        .order_by(TicketBooking.travel_date.asc(), TicketBooking.created_at.desc())
+        .all()
+    )
+    delayed_tickets = [
+        serialize_ticket(t)
+        for t in booked_tickets
+        if t.booking_status in {"delayed", "cancelled"} or int(t.delay_minutes or 0) > 0
+    ]
 
     return {
         "user": {
@@ -109,7 +122,10 @@ def get_dashboard(
             "memories_retained": twin["stats"]["total_memories"],
             "recent_searches_count": len(recent_searches),
             "saved_journeys_count": len(saved_journeys),
+            "booked_tickets_count": len(booked_tickets),
+            "delayed_tickets_count": len(delayed_tickets),
         },
+        "delayed_tickets": delayed_tickets[:6],
         "upcoming_trips": [
             {
                 "id": t.id,

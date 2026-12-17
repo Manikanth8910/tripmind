@@ -235,12 +235,14 @@ class PersistenceService:
                     identifier=str(
                         opt_data.get("train_number")
                         or opt_data.get("flight_number")
+                        or opt_data.get("bus_number")
                         or opt_data.get("identifier")
                         or "N/A"
                     ),
                     carrier_name=str(
                         opt_data.get("train_name")
                         or opt_data.get("airline_name")
+                        or opt_data.get("operator_name")
                         or opt_data.get("carrier_name")
                         or "Carrier"
                     ),

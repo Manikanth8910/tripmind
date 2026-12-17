@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Bell,
+  Bus,
   ChevronDown,
   LayoutDashboard,
   LogOut,
@@ -37,12 +38,15 @@ import { cn } from "@/lib/utils";
 const TRAVEL_TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   "budget-studio": Wallet,
   "railway-intelligence": Train,
+  "bus-intelligence": Bus,
   "rescue-centre": ShieldAlert,
 };
 
 function HybridNavContent({
   userName,
   homeCity,
+  avatarUrl,
+  authProvider,
   isAuthed,
   hindsightMode,
   isWindowsOrLinux,
@@ -51,6 +55,8 @@ function HybridNavContent({
 }: {
   userName: string;
   homeCity: string;
+  avatarUrl: string | null;
+  authProvider: string;
   isAuthed: boolean;
   hindsightMode: string;
   isWindowsOrLinux: boolean;
@@ -62,6 +68,7 @@ function HybridNavContent({
   const activeGroup = resolveActiveCategory(pathname);
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(
     () => activeGroup === "travel-tools"
   );
@@ -69,6 +76,18 @@ function HybridNavContent({
   const [notifOpen, setNotifOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [alertsCount, setAlertsCount] = useState<number>(0);
+  const [delayedTickets, setDelayedTickets] = useState<
+    Array<{
+      id: number;
+      trip_id: number | null;
+      carrier_name: string;
+      service_number: string;
+      booking_ref: string;
+      delay_minutes: number;
+      booking_status: string;
+      disruption_id: number | null;
+    }>
+  >([]);
 
   const toolsRef = useRef<HTMLDivElement>(null);
   const toolsTriggerRef = useRef<HTMLButtonElement>(null);
@@ -143,11 +162,38 @@ function HybridNavContent({
 
   useEffect(() => {
     if (!isAuthed) return;
-    apiRequest<{ stats?: { active_disruptions_count?: number } }>("/api/dashboard")
-      .then((res) => {
-        setAlertsCount(res.stats?.active_disruptions_count ?? 0);
-      })
-      .catch(() => {});
+    let active = true;
+    const pollAlerts = () => {
+      apiRequest<{
+        stats?: { active_disruptions_count?: number; delayed_tickets_count?: number };
+        delayed_tickets?: Array<{
+          id: number;
+          trip_id: number | null;
+          carrier_name: string;
+          service_number: string;
+          booking_ref: string;
+          delay_minutes: number;
+          booking_status: string;
+          disruption_id: number | null;
+        }>;
+      }>("/api/dashboard")
+        .then((res) => {
+          if (!active) return;
+          const disCnt = res.stats?.active_disruptions_count ?? 0;
+          const delList = res.delayed_tickets ?? [];
+          setAlertsCount(Math.max(disCnt, delList.length));
+          setDelayedTickets(delList);
+        })
+        .catch(() => {});
+    };
+    pollAlerts();
+    const timer = setInterval(pollAlerts, 30000);
+    window.addEventListener("tripmind:alerts-updated", pollAlerts);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("tripmind:alerts-updated", pollAlerts);
+    };
   }, [isAuthed, pathname]);
 
   return (
@@ -366,12 +412,13 @@ function HybridNavContent({
                 aria-expanded={notifOpen}
               >
                 <Bell className="h-4 w-4" />
-                <span
-                  className={cn(
-                    "absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full",
-                    alertsCount > 0 ? "bg-[#8F4133]" : "bg-[#A77B55]"
-                  )}
-                />
+                {alertsCount > 0 ? (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#8F4133] text-[#FFFCF5] text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {alertsCount}
+                  </span>
+                ) : (
+                  <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[#A77B55]" />
+                )}
               </button>
 
               {notifOpen && (
@@ -406,9 +453,29 @@ function HybridNavContent({
                       <p className="text-[#75675A] mt-0.5">
                         {hindsightMode === "live_hindsight"
                           ? "Connected to Vectorize Hindsight Cloud."
-                          : "Structured Local Demo Adapter active."}
+                          : "Local Personal Memory active."}
                       </p>
                     </Link>
+
+                    {delayedTickets.map((dt) => (
+                      <Link
+                        key={`bell-dt-${dt.id}`}
+                        href={dt.disruption_id ? `/rescue?disruptionId=${dt.disruption_id}` : "/rescue"}
+                        onClick={() => setNotifOpen(false)}
+                        className="block p-3 rounded-xl bg-[#F8EAE6] border border-[#E5C7C0] hover:border-[#8F4133] transition-colors"
+                      >
+                        <p className="font-semibold text-[#7A3427]">
+                          {dt.booking_status === "cancelled"
+                            ? `Ticket Cancelled · ${dt.carrier_name}`
+                            : `Ticket Delayed +${dt.delay_minutes}m · ${dt.carrier_name}`}
+                        </p>
+                        <p className="text-[#30251F] mt-0.5 text-[11px]">
+                          {dt.service_number ? `#${dt.service_number} ` : ""}
+                          {dt.booking_ref ? `(${dt.booking_ref}) · ` : ""}
+                          Open Rescue Centre for alternatives →
+                        </p>
+                      </Link>
+                    ))}
 
                     <Link
                       href="/rescue"
@@ -418,12 +485,12 @@ function HybridNavContent({
                       <p className="font-semibold">
                         {alertsCount > 0
                           ? `${alertsCount} Active Disruption Alert${alertsCount > 1 ? "s" : ""}`
-                          : "Disruption & Route Monitors"}
+                          : "Booked Ticket & Delay Monitor"}
                       </p>
                       <p className="text-[#75675A] mt-0.5">
                         {alertsCount > 0
                           ? "Open Rescue Centre to compare recovery plans."
-                          : "Inspect buffers, delays, or simulated disruptions."}
+                          : "Track booked train/flight PNRs for instant delay alerts."}
                       </p>
                     </Link>
                   </div>
@@ -450,9 +517,20 @@ function HybridNavContent({
                   aria-label="Open account menu"
                   aria-expanded={accountOpen}
                 >
-                  <div className="h-7 w-7 rounded-full bg-[#30251F] text-[#F8F4EA] text-[11px] font-medium flex items-center justify-center tracking-wide shrink-0">
-                    {userName.slice(0, 2).toUpperCase()}
-                  </div>
+                  {avatarUrl && !avatarFailed ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={avatarUrl}
+                      alt={userName}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                      className="h-7 w-7 rounded-full object-cover border border-[#D5C5AA] shrink-0"
+                    />
+                  ) : (
+                    <div className="h-7 w-7 rounded-full bg-[#30251F] text-[#F8F4EA] text-[11px] font-medium flex items-center justify-center tracking-wide shrink-0">
+                      {userName.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
                   <div className="hidden xl:block text-left pr-0.5">
                     <p className="text-xs font-medium text-[#30251F] leading-tight">
                       {userName}
@@ -465,7 +543,10 @@ function HybridNavContent({
                   <div className="absolute right-0 mt-2 w-60 rounded-2xl border border-[#E6DDCF] bg-[#FFFCF5] shadow-[0_14px_38px_rgba(48,37,31,0.14)] py-2 z-50 accordion-enter text-xs">
                     <div className="px-4 py-2.5 border-b border-[#E6DDCF]">
                       <p className="font-medium text-[#30251F] truncate">{userName}</p>
-                      <p className="text-[11px] text-[#75675A] mt-0.5">Home Base · {homeCity}</p>
+                      <p className="text-[11px] text-[#75675A] mt-0.5">
+                        Home Base · {homeCity}
+                        {authProvider.includes("google") ? " · Google Linked" : ""}
+                      </p>
                     </div>
                     <div className="py-1.5">
                       <Link
@@ -730,8 +811,10 @@ export function AppShell({
   const router = useRouter();
   const [userName, setUserName] = useState<string>("Guest Traveller");
   const [homeCity, setHomeCity] = useState<string>("Hyderabad");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [authProvider, setAuthProvider] = useState<string>("local");
   const [isAuthed, setIsAuthed] = useState<boolean>(false);
-  const [hindsightMode, setHindsightMode] = useState<string>("demo_memory");
+  const [hindsightMode, setHindsightMode] = useState<string>("local_memory");
   const [commandOpen, setCommandOpen] = useState(false);
   const [isWindowsOrLinux, setIsWindowsOrLinux] = useState(false);
 
@@ -742,11 +825,18 @@ export function AppShell({
     );
 
     const token = getToken();
-    const stored = getStoredUser<{ name?: string; home_city?: string }>();
+    const stored = getStoredUser<{
+      name?: string;
+      home_city?: string;
+      avatar_url?: string | null;
+      auth_provider?: string;
+    }>();
     if (token && stored) {
       setIsAuthed(true);
       setUserName(stored.name || "Traveller");
       setHomeCity(stored.home_city || "Hyderabad");
+      setAvatarUrl(stored.avatar_url || null);
+      setAuthProvider(stored.auth_provider || "local");
     } else if (requireAuth) {
       router.push("/auth");
     }
@@ -787,6 +877,8 @@ export function AppShell({
         <HybridNavContent
           userName={userName}
           homeCity={homeCity}
+          avatarUrl={avatarUrl}
+          authProvider={authProvider}
           isAuthed={isAuthed}
           hindsightMode={hindsightMode}
           isWindowsOrLinux={isWindowsOrLinux}
@@ -817,7 +909,7 @@ export function AppShell({
               />
               {hindsightMode === "live_hindsight"
                 ? "Hindsight Active"
-                : "Demo Memory"}
+                : "Local Memory"}
             </span>
           </div>
 

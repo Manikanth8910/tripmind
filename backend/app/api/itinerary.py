@@ -825,7 +825,37 @@ def run_itinerary_copilot(
             changes.append(f"Removed pricey stop '{rem.title}' (₹{int(rem.estimated_cost)} > ₹{int(cap)}) on Day {rem.day_number}")
             db.delete(rem)
 
-    # 4. Relax / lighten schedule density
+    # 4. Fatigue recovery / move stops to tomorrow OR relax schedule density
+    if any(k in low for k in ("tomorrow", "next day", "tired", "fatigue", "move ", "postpone")):
+        src_day = target_day or 1
+        next_day = min(trip.days, src_day + 1)
+        count_m = 2 if any(w in low for w in ("two", "2", "couple")) else 1
+        movable = sorted(
+            [
+                i
+                for i in trip.itinerary_items
+                if i.day_number == src_day
+                and i.category not in {"transit", "checkin", "food"}
+                and str(i.status or "planned").lower() != "completed"
+            ],
+            key=lambda x: x.order_index,
+        )
+        if next_day > src_day and movable:
+            existing_next = [i for i in trip.itinerary_items if i.day_number == next_day]
+            base_idx = len(existing_next)
+            for idx_m, mv in enumerate(movable[:count_m]):
+                mv.day_number = next_day
+                mv.order_index = base_idx + idx_m
+                mv.notes = f"Moved from Day {src_day} per Co-Pilot rest adjustment. {mv.notes or ''}".strip()[:240]
+                changes.append(f"Moved '{mv.title}' from Day {src_day} to Day {next_day}")
+            changes.extend(_resolve_day_time_overlaps(trip, src_day))
+            changes.extend(_resolve_day_time_overlaps(trip, next_day))
+        elif movable:
+            for mv in movable[:count_m]:
+                mv.status = "skipped"
+                changes.append(f"Marked '{mv.title}' on Day {src_day} as skipped (final day)")
+        trip.travel_pace = "relaxed"
+
     if any(k in low for k in ("relax", "lighter", "slow", "less packed", "fewer", "reduce", "pace")):
         use_day = target_day or (2 if trip.days >= 2 else 1)
         removable = [

@@ -95,7 +95,44 @@ export interface RoutePreviewResponse {
     avg_daily_budget_inr: number;
     categories: string[];
     image_url?: string | null;
+    top_spots?: string[];
+    detour_extra_km?: number;
+    detour_extra_hours?: number;
+    suggested_stop_days?: number;
+    extra_transport_inr?: number;
+    extra_stay_local_inr?: number;
+    extra_expense_total?: number;
+    extra_expense_per_person?: number;
   }>;
+  route_alternatives?: {
+    option_a: {
+      label: string;
+      stops: string[];
+      stop_count: number;
+      total_days: number;
+      total_distance_km: number;
+      total_travel_hours: number;
+      transfers_count: number;
+      estimated_total_inr: number;
+      pro: string;
+      con: string;
+    };
+    option_b: {
+      label: string;
+      stops: string[];
+      stop_count: number;
+      total_days: number;
+      total_distance_km: number;
+      total_travel_hours: number;
+      transfers_count: number;
+      estimated_total_inr: number;
+      saved_km: number;
+      saved_hours: number;
+      saved_cost_inr: number;
+      pro: string;
+      con: string;
+    };
+  } | null;
   estimated_intercity_transport_total: number;
   estimated_combined_trip_total: number;
 }
@@ -212,7 +249,7 @@ export function MultiDestinationBuilder({
           return_to_origin: returnToOrigin,
           travellers_count: travellersCount,
           budget_per_person: budgetPerPerson,
-          start_date: startDate,
+          start_date: startDate || undefined,
           accommodation_preference: accommodationPreference,
           interests,
         }),
@@ -508,6 +545,104 @@ export function MultiDestinationBuilder({
         </label>
       </div>
 
+      {/* Stage 2: Option A (Full Circuit) vs Option B (Focused Pacing Trade-Off) */}
+      {!compactMode && preview?.route_alternatives && (
+        <div className="rounded-2xl bg-[#FFFCF5] border border-[#D5C5AA] p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <SectionLabel>Route &amp; Pacing Trade-Off Advisor</SectionLabel>
+              <p className="font-medium text-[#30251F] mt-0.5">
+                Compare full circuit coverage against deeper low-transit exploration
+              </p>
+            </div>
+            <Badge variant="bronze" className="text-[10px]">
+              Option A vs Option B
+            </Badge>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3 tabular-nums">
+            <div className="p-3.5 rounded-xl bg-[#F8F4EA] border border-[#30251F]/35 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#30251F]">
+                  {preview.route_alternatives.option_a.label}
+                </span>
+                <Badge variant="espresso" className="text-[10px]">Active</Badge>
+              </div>
+              <p className="text-[#5D534A] font-medium">
+                {preview.route_alternatives.option_a.stops.join(" → ")}
+              </p>
+              <p className="text-[11px] text-[#75675A]">
+                ~{preview.route_alternatives.option_a.total_distance_km} km · ~
+                {preview.route_alternatives.option_a.total_travel_hours}h transit ·{" "}
+                {preview.route_alternatives.option_a.transfers_count} legs · Est.{" "}
+                {formatINR(preview.route_alternatives.option_a.estimated_total_inr)}
+              </p>
+              <p className="text-[11px] text-[#5B6647]">
+                + {preview.route_alternatives.option_a.pro}
+              </p>
+              <p className="text-[11px] text-[#8D613A]">
+                − {preview.route_alternatives.option_a.con}
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#EEF0E6]/75 border border-[#D6DAC9] space-y-1.5 flex flex-col justify-between">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#30251F]">
+                    {preview.route_alternatives.option_b.label}
+                  </span>
+                  <Badge variant="olive" className="text-[10px]">
+                    Saves {preview.route_alternatives.option_b.saved_km} km ·{" "}
+                    {preview.route_alternatives.option_b.saved_hours}h
+                  </Badge>
+                </div>
+                <p className="text-[#5D534A] font-medium">
+                  {preview.route_alternatives.option_b.stops.join(" → ")}
+                </p>
+                <p className="text-[11px] text-[#75675A]">
+                  ~{preview.route_alternatives.option_b.total_distance_km} km · ~
+                  {preview.route_alternatives.option_b.total_travel_hours}h transit · Est.{" "}
+                  {formatINR(preview.route_alternatives.option_b.estimated_total_inr)}
+                </p>
+                <p className="text-[11px] text-[#5B6647]">
+                  + {preview.route_alternatives.option_b.pro}
+                </p>
+              </div>
+              {preview.route_alternatives.option_b.stops.length >= 2 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const bStops = preview.route_alternatives!.option_b.stops;
+                    const totalD = stops.reduce((s, st) => s + Math.max(1, st.days), 0);
+                    const baseD = Math.max(1, Math.floor(totalD / bStops.length));
+                    let rem = Math.max(0, totalD - baseD * bStops.length);
+                    onStopsChange(
+                      bStops.map((name, idx) => {
+                        const existing = stops.find(
+                          (st) => st.destination.trim().toLowerCase() === name.toLowerCase()
+                        );
+                        const addExtra = rem > 0 ? 1 : 0;
+                        if (rem > 0) rem -= 1;
+                        return {
+                          id: existing?.id || `optb-${idx}-${Date.now()}`,
+                          destination: name,
+                          days: baseD + addExtra,
+                          stay_preference: existing?.stay_preference || accommodationPreference,
+                          notes: existing?.notes || "",
+                        };
+                      })
+                    );
+                  }}
+                >
+                  Switch to Option B (Less Travel)
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Ordered Vertical Journey Timeline with Drag-and-Drop & Per-Destination Details */}
       <div className="space-y-2.5">
         <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] text-xs text-[#75675A]">
@@ -786,27 +921,39 @@ export function MultiDestinationBuilder({
           )}
       </div>
 
-      {/* Nearby Companion Suggestions */}
+      {/* Nearby Companion Suggestions with Dynamic Detour Expense Impact */}
       {!compactMode &&
         preview?.recommended_companion_destinations &&
         preview.recommended_companion_destinations.length > 0 && (
           <div className="rounded-2xl bg-[#FFFCF5] border border-[#E6DDCF] p-4 space-y-2.5">
-            <SectionLabel>Suggested Nearby Destinations for This Route</SectionLabel>
+            <SectionLabel>Suggested Nearby Destinations &amp; Detour Cost Impact</SectionLabel>
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               {preview.recommended_companion_destinations.map((comp) => (
                 <button
                   key={comp.name}
                   type="button"
-                  onClick={() => addStop(comp.name, false, 2)}
-                  className="p-3 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] hover:border-[#A77B55] text-left transition-colors cursor-pointer space-y-1"
+                  onClick={() => addStop(comp.name, false, comp.suggested_stop_days || 2)}
+                  className="p-3 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] hover:border-[#A77B55] text-left transition-colors cursor-pointer space-y-1 flex flex-col justify-between"
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-medium text-xs text-[#30251F] truncate">{comp.name}</span>
-                    <Plus className="h-3.5 w-3.5 text-[#A77B55] shrink-0" />
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-medium text-xs text-[#30251F] truncate">{comp.name}</span>
+                      <Plus className="h-3.5 w-3.5 text-[#A77B55] shrink-0" />
+                    </div>
+                    <p className="text-[11px] text-[#75675A] tabular-nums">
+                      ~{comp.detour_extra_km ?? comp.distance_from_circuit_km} km detour · {comp.recommended_days}
+                    </p>
+                    {comp.top_spots && comp.top_spots.length > 0 && (
+                      <p className="text-[10px] text-[#5D534A] line-clamp-1">
+                        Spots: {comp.top_spots.join(", ")}
+                      </p>
+                    )}
                   </div>
-                  <p className="text-[11px] text-[#75675A] tabular-nums">
-                    ~{comp.distance_from_circuit_km} km away · {comp.recommended_days}
-                  </p>
+                  {comp.extra_expense_total !== undefined && (
+                    <p className="text-[11px] font-semibold text-[#8D613A] tabular-nums pt-1 border-t border-[#E6DDCF]">
+                      +{formatINR(comp.extra_expense_total)} total (+{formatINR(comp.extra_expense_per_person)}/pax)
+                    </p>
+                  )}
                 </button>
               ))}
             </div>

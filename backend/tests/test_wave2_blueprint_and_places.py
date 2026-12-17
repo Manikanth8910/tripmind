@@ -316,3 +316,570 @@ def test_wave2_api_flows_discovery_proactive_outcome_and_sharing(client):
     )
     assert pro_w.status_code == 200
     assert pro_w.json()["applied"] is True
+
+
+def test_nearby_spots_corridor_and_dynamic_expense_calculation(client):
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Spots QA Traveller",
+            "email": "spotsqa@example.com",
+            "password": "Password123!",
+            "home_city": "Hyderabad",
+        },
+    )
+    assert reg.status_code in (200, 201, 409)
+    if reg.status_code == 409:
+        login = client.post(
+            "/api/auth/login",
+            json={"email": "spotsqa@example.com", "password": "Password123!"},
+        )
+        token = login.json()["access_token"]
+    else:
+        token = reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Baseline discovery for Hyderabad -> Ooty
+    base_res = client.post(
+        "/api/travel/nearby-spots",
+        headers=headers,
+        json={
+            "origin": "Hyderabad",
+            "destination": "Ooty",
+            "travellers_count": 2,
+            "days": 4,
+            "budget_cap": 30000,
+        },
+    )
+    assert base_res.status_code == 200
+    base_data = base_res.json()
+    assert base_data["route_overview"]["distance_km"] > 400
+    assert len(base_data["destination_spots"]) >= 4
+    assert len(base_data["corridor_hubs"]) >= 3
+
+    # Verify Mysore appears as an en-route/nearby corridor hub with detour cost
+    hub_names = [h["name"] for h in base_data["corridor_hubs"]]
+    assert "Mysore" in hub_names
+
+    spot_pick = base_data["destination_spots"][-1]
+    hub_pick = base_data["corridor_hubs"][0]
+    assert spot_pick["extra_expense_total"] >= 0
+    assert hub_pick["extra_expense_total"] > 0
+
+    # 2. Toggling included spot & hub dynamically increases expense summary
+    inc_res = client.post(
+        "/api/travel/nearby-spots",
+        headers=headers,
+        json={
+            "origin": "Hyderabad",
+            "destination": "Ooty",
+            "travellers_count": 2,
+            "days": 4,
+            "budget_cap": 30000,
+            "included_spots": [spot_pick["name"]],
+            "included_hubs": [hub_pick["name"]],
+        },
+    )
+    assert inc_res.status_code == 200
+    dyn = inc_res.json()["dynamic_summary"]
+    assert dyn["added_spots_cost"] == pytest.approx(spot_pick["extra_expense_total"], abs=1.0)
+    assert dyn["added_hubs_cost"] == pytest.approx(hub_pick["extra_expense_total"], abs=1.0)
+    assert dyn["new_total_cost"] > dyn["base_total_cost"]
+    assert dyn["extra_days_added"] == hub_pick["extra_days"]
+
+    # 3. Creating a trip with included_spots prioritizes & includes that spot in itinerary
+    trip_create = client.post(
+        "/api/trips",
+        headers=headers,
+        json={
+            "origin": "Hyderabad",
+            "destination": "Ooty",
+            "start_date": "2027-02-10",
+            "days": 3,
+            "travellers_count": 2,
+            "budget_per_person": 15000,
+            "included_spots": [spot_pick["name"]],
+        },
+    )
+    assert trip_create.status_code == 201
+    titles = [it["title"].lower() for it in trip_create.json()["itinerary_items"]]
+    assert any(spot_pick["name"].lower() in t for t in titles)
+
+
+def test_conversational_intake_option_a_vs_b_effective_stay_and_copilot_tomorrow(client):
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Vision QA User",
+            "email": "visionqa@example.com",
+            "password": "Password123!",
+            "home_city": "Hyderabad",
+        },
+    )
+    assert reg.status_code in (200, 201, 409)
+    if reg.status_code == 409:
+        login = client.post(
+            "/api/auth/login",
+            json={"email": "visionqa@example.com", "password": "Password123!"},
+        )
+        token = login.json()["access_token"]
+    else:
+        token = reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Stage 1 Conversational NL Intake + Missing-Only Clarifier
+    parse_res = client.post(
+        "/api/travel/parse-prompt",
+        headers=headers,
+        json={
+            "prompt": (
+                "Plan a 7-day trip from Hyderabad to Ooty, Mysore and Coorg "
+                "with 3 friends, within ₹15,000 per person. We prefer trains, nature, "
+                "adventure and comfortable accommodation."
+            )
+        },
+    )
+    assert parse_res.status_code == 200
+    pdata = parse_res.json()
+    ex = pdata["extracted"]
+    assert ex["origin"] == "Hyderabad"
+    assert [d["destination"] for d in ex["destinations"]] == ["Ooty", "Mysore", "Coorg"]
+    assert sum(d["days"] for d in ex["destinations"]) == 7
+    assert ex["travellers_count"] == 4
+    assert ex["budget_per_person"] == pytest.approx(15000.0)
+    assert ex["transportation_preference"] == "train"
+    assert ex["accommodation_preference"] == "comfort"
+    assert "Nature" in ex["interests"] and "Adventure" in ex["interests"]
+    q_keys = [q["key"] for q in pdata["missing_questions"]]
+    assert "dates" in q_keys
+    assert "accommodation_preference" not in q_keys  # Not re-asked because already supplied!
+
+    # 2. Stage 2 Route Preview Option A vs Option B Pacing Trade-Off
+    preview_res = client.post(
+        "/api/trips/route-preview",
+        headers=headers,
+        json={
+            "origin": "Hyderabad",
+            "stops": ex["destinations"],
+            "return_to_origin": True,
+            "travellers_count": 4,
+            "budget_per_person": 15000,
+        },
+    )
+    assert preview_res.status_code == 200
+    alts = preview_res.json()["route_alternatives"]
+    assert alts["option_a"]["stop_count"] == 3
+    assert alts["option_b"]["stop_count"] == 2
+    assert alts["option_b"]["saved_km"] > 0
+
+    # 3. Stage 5 Effective Accommodation Cost = Room Cost + Additional Local Transport Cost
+    stay_res = client.post(
+        "/api/accommodations/search",
+        headers=headers,
+        json={
+            "destination": "Ooty",
+            "check_in": "2027-02-10",
+            "check_out": "2027-02-13",
+            "guests": 4,
+            "rooms": 2,
+        },
+    )
+    assert stay_res.status_code == 200
+    first_stay = stay_res.json()["stays"][0]
+    assert first_stay["effective_accommodation_cost"] == (
+        first_stay["total_estimated_stay_cost"] + first_stay["additional_local_transport_cost"]
+    )
+
+    # 4. Co-Pilot Fatigue / Move-to-Tomorrow Execution Flow
+    t_res = client.post(
+        "/api/trips",
+        headers=headers,
+        json={
+            "origin": "Hyderabad",
+            "destination": "Ooty",
+            "start_date": "2027-02-10",
+            "days": 3,
+            "travellers_count": 4,
+            "budget_per_person": 15000,
+        },
+    )
+    assert t_res.status_code == 201
+    tid = t_res.json()["id"]
+    cop = client.post(
+        f"/api/trips/{tid}/copilot",
+        headers=headers,
+        json={"instruction": "I'm tired, skip the next attraction on Day 1 and move it to tomorrow"},
+    )
+    assert cop.status_code == 200
+    assert len(cop.json()["changes_applied"]) >= 1
+
+    # 5. Strict 4-digit year/date bounds validation rejects extreme years cleanly (422)
+    bad_trip_date = client.post(
+        "/api/trips",
+        headers=headers,
+        json={
+            "origin": "Hyderabad",
+            "destination": "Ooty",
+            "start_date": "275760-09-09",
+            "days": 3,
+            "travellers_count": 2,
+            "budget_per_person": 15000,
+        },
+    )
+    assert bad_trip_date.status_code == 422
+
+    bad_preview_date = client.post(
+        "/api/trips/route-preview",
+        headers=headers,
+        json={
+            "origin": "Hyderabad",
+            "stops": [{"destination": "Ooty", "days": 2}],
+            "start_date": "909000-01-01",
+        },
+    )
+    assert bad_preview_date.status_code == 422
+
+
+def test_booked_ticket_delay_alerts_and_live_rail_status(client, monkeypatch):
+    from datetime import date, timedelta
+    from app.services import ticket_monitor_service
+
+    # Register fresh traveller & plan a trip
+    auth_res = client.post(
+        "/api/auth/register",
+        json={
+            "email": "ticket_watch@tripmind.ai",
+            "name": "Karthik Nair",
+            "password": "Password123!",
+            "home_city": "Hyderabad",
+        },
+    )
+    assert auth_res.status_code == 201
+    headers = {"Authorization": f"Bearer {auth_res.json()['access_token']}"}
+
+    near_date = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
+    trip_res = client.post(
+        "/api/trips",
+        headers=headers,
+        json={
+            "origin": "Hyderabad",
+            "destination": "Mysore",
+            "start_date": near_date,
+            "days": 3,
+            "travellers_count": 2,
+            "budget_per_person": 14000,
+        },
+    )
+    assert trip_res.status_code == 201
+    trip = trip_res.json()
+    tid = trip["id"]
+
+    # Confirm booking the recommended ticket for the planned trip (no live delay yet)
+    async def _calm_weather(city, lat=None, lon=None):
+        return {"condition": "Clear Sky", "temp_c": 24, "wind_kph": 10, "is_live": True, "source": "openweathermap_live"}
+
+    monkeypatch.setattr(ticket_monitor_service, "get_weather_for_location", _calm_weather)
+    monkeypatch.setattr(
+        ticket_monitor_service,
+        "fetch_live_train_delay_status",
+        lambda tr_no, dt: {"checked": False, "is_live": False, "delay_minutes": 0, "status": "unchecked"},
+    )
+
+    book_res = client.post(
+        f"/api/trips/{tid}/bookings",
+        headers=headers,
+        json={"use_recommended": True, "mode": "train", "booking_ref": "PNR84920144"},
+    )
+    assert book_res.status_code == 201
+    booking = book_res.json()["ticket"]
+    bid = booking["id"]
+    assert booking["booking_ref"] == "PNR84920144"
+    assert booking["booking_status"] == "confirmed"
+    assert booking["delay_minutes"] == 0
+
+    # Verify severe live OpenWeatherMap alert within 48h automatically flags delay & generates recovery plans
+    async def _storm_weather(city, lat=None, lon=None):
+        return {"condition": "Severe Thunderstorm & Heavy Rain", "temp_c": 21, "wind_kph": 48, "is_live": True, "source": "openweathermap_live"}
+
+    monkeypatch.setattr(ticket_monitor_service, "get_weather_for_location", _storm_weather)
+    scan_res = client.post(f"/api/bookings/check-delays?trip_id={tid}", headers=headers)
+    assert scan_res.status_code == 200
+    sdata = scan_res.json()
+    assert sdata["delayed_count"] == 1
+    assert len(sdata["newly_alerted"]) == 1
+    alerted = sdata["newly_alerted"][0]
+    assert alerted["booking_status"] == "delayed"
+    assert alerted["delay_minutes"] >= 45
+    assert alerted["disruption_id"] is not None
+
+    # Repeat scan should not duplicate disruptions when status/delay unchanged
+    scan_again = client.post(f"/api/bookings/check-delays?trip_id={tid}", headers=headers)
+    assert scan_again.status_code == 200
+    assert len(scan_again.json()["newly_alerted"]) == 0
+
+    # Explicit delay signal (+150m) escalates disruption and shows up in /api/dashboard & /api/trips/{id}
+    sig = client.post(
+        f"/api/bookings/{bid}/delay-signal",
+        headers=headers,
+        json={
+            "status": "delayed",
+            "delay_minutes": 150,
+            "reason": "Signal failure near Kurnool delaying inbound Express by 150 mins",
+            "is_simulated": True,
+            "affected_day": 1,
+        },
+    )
+    assert sig.status_code == 200
+    s_json = sig.json()
+    assert s_json["ticket"]["delay_minutes"] == 150
+    assert s_json["disruption"]["severity"] == "high"
+    assert len(s_json["disruption"]["recovery_plans"]) >= 2
+
+    dash = client.get("/api/dashboard", headers=headers)
+    assert dash.status_code == 200
+    djson = dash.json()
+    assert djson["stats"]["booked_tickets_count"] == 1
+    assert djson["stats"]["delayed_tickets_count"] == 1
+    assert djson["delayed_tickets"][0]["booking_ref"] == "PNR84920144"
+
+    trip_get = client.get(f"/api/trips/{tid}", headers=headers)
+    assert trip_get.status_code == 200
+    assert len(trip_get.json()["booked_tickets"]) == 1
+    assert trip_get.json()["booked_tickets"][0]["delay_minutes"] == 150
+
+    # Clear alert back to on-time
+    clr = client.post(
+        f"/api/bookings/{bid}/delay-signal",
+        headers=headers,
+        json={"status": "on_time", "delay_minutes": 0, "reason": ""},
+    )
+    assert clr.status_code == 200
+    assert clr.json()["ticket"]["booking_status"] == "confirmed"
+    assert clr.json()["ticket"]["delay_minutes"] == 0
+
+
+def test_railradar_provider_integration_and_live_status(client, monkeypatch):
+    from datetime import date, timedelta
+    from app.core.config import get_settings
+    from app.services import railway_service
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "RAILWAY_API_KEY", "rg_test_key_123456")
+    monkeypatch.setattr(settings, "RAILWAY_API_URL", "https://api.railradar.in/v1")
+    monkeypatch.setattr(settings, "RAILWAY_LIVE_STATUS_URL", "https://api.railradar.in/v1/trains")
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._payload
+
+    def _fake_get(self, url, params=None, headers=None):
+        if "/trains/between/SC/MYS" in url:
+            return _FakeResp(200, {"success": True, "data": {"trains": []}})
+        if "/trains/between/KCG/MYS" in url:
+            return _FakeResp(
+                200,
+                {
+                    "success": True,
+                    "data": {
+                        "trains": [
+                            {
+                                "train": {
+                                    "number": "12785",
+                                    "name": "Ashokapuram SF Express",
+                                    "type": "Superfast Express",
+                                    "runDays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                                },
+                                "from": {"code": "KCG", "name": "Kacheguda", "departure": "19:05", "day": 1},
+                                "to": {"code": "MYS", "name": "Mysuru Jn", "arrival": "09:30", "day": 2},
+                                "distance": 764.1,
+                                "duration": 865,
+                                "totalHaltsBetween": 19,
+                                "live": {"type": "running", "delayMinutes": 0},
+                            }
+                        ]
+                    },
+                },
+            )
+        if "/trains/12785/live" in url:
+            return _FakeResp(
+                200,
+                {
+                    "success": True,
+                    "data": {
+                        "trainNumber": "12785",
+                        "trainName": "Ashokapuram SF Express",
+                        "status": "running",
+                        "delayMinutes": 95,
+                        "currentLocation": {"stationName": "Dharmavaram Jn"},
+                        "nextHalt": {"stationName": "Hindupur"},
+                    },
+                },
+            )
+        return _FakeResp(200, {"success": True, "data": {"trains": []}})
+
+    monkeypatch.setattr(railway_service.httpx.Client, "get", _fake_get)
+
+    future_date = (date.today() + timedelta(days=5)).strftime("%Y-%m-%d")
+    search_res = client.post(
+        "/api/railways/search",
+        json={
+            "source": "Hyderabad",
+            "destination": "Mysore",
+            "travel_date": future_date,
+            "travellers": 2,
+            "preferred_class": "3A",
+        },
+    )
+    assert search_res.status_code == 200
+    sjson = search_res.json()
+    assert sjson["is_live"] is True
+    assert sjson["data_source"] == "railradar_api"
+    assert len(sjson["journeys"]) == 1
+    assert sjson["journeys"][0]["train_number"] == "12785"
+    assert sjson["journeys"][0]["departure_time"] == "19:05"
+    assert "(+1d)" in sjson["journeys"][0]["arrival_time"]
+    assert sjson["journeys"][0]["fare_per_person"] > 0
+
+    live_status = railway_service.fetch_live_train_delay_status("12785", future_date)
+    assert live_status["checked"] is True
+    assert live_status["is_live"] is True
+    assert live_status["status"] == "delayed"
+    assert live_status["delay_minutes"] == 95
+    assert "Dharmavaram" in live_status["note"]
+
+
+def test_bus_intelligence_reclaim_city_search_and_validation(client, monkeypatch):
+    from datetime import date, timedelta
+    from app.services import bus_service
+
+    class _FakeBusResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._payload
+
+    def _fake_get(self, url, params=None, headers=None):
+        if url.endswith("/systems"):
+            return _FakeBusResp(
+                200,
+                {
+                    "systems": [
+                        {
+                            "id": "ksrtc",
+                            "name": "KSRTC + NWKRTC + KKRTC intercity (Karnataka state transport)",
+                            "state": "Karnataka",
+                            "kind": "state",
+                            "live_buses": False,
+                            "timetable_tools": True,
+                            "alerts": True,
+                            "map": "https://maps.reclaim.city/ksrtc/",
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/plan"):
+            return _FakeBusResp(
+                200,
+                {
+                    "system": "ksrtc",
+                    "from": {"name": "Bengaluru", "lat": 12.9767, "lon": 77.5713},
+                    "to": {
+                        "name": "Mysuru",
+                        "lat": 12.3086,
+                        "lon": 76.6533,
+                        "warning": "'Mysore' was not found as such; the nearest name is 'Mysuru'.",
+                    },
+                    "options": [
+                        {
+                            "label": "Best",
+                            "leave": "17:30",
+                            "arrive": "20:00",
+                            "total_min": 150,
+                            "walk_min": 0,
+                            "wait_min": 0,
+                            "ride_min": 150,
+                            "changes": 0,
+                            "legs": [
+                                {
+                                    "bus": "BNG-MRC",
+                                    "towards": "Madikeri",
+                                    "board": "Bengaluru",
+                                    "board_at": "17:30",
+                                    "alight": "Mysuru",
+                                    "arrive_at": "20:00",
+                                    "stops": 1,
+                                    "every_min": 45,
+                                    "other_routes_same_stretch": ["BNG-MYS-EXP"],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        if url.endswith("/alerts"):
+            return _FakeBusResp(200, {"features": []})
+        return _FakeBusResp(200, {})
+
+    monkeypatch.setattr(bus_service, "_SYSTEMS_CACHE", {"fetched_at": 0.0, "systems": []})
+    monkeypatch.setattr(bus_service.httpx.Client, "get", _fake_get)
+
+    sys_res = client.get("/api/buses/systems")
+    assert sys_res.status_code == 200
+    assert sys_res.json()["count"] == 1
+
+    bad_same = client.post(
+        "/api/buses/search",
+        json={"source": "Bengaluru", "destination": "Bangalore", "travellers": 2},
+    )
+    assert bad_same.status_code == 422
+
+    future_d = (date.today() + timedelta(days=5)).strftime("%Y-%m-%d")
+    res = client.post(
+        "/api/buses/search?sort_by=duration",
+        json={
+            "source": "Bengaluru",
+            "destination": "Mysore",
+            "system": "auto",
+            "travel_date": future_d,
+            "travellers": 2,
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["system_id"] == "ksrtc"
+    assert body["is_live"] is True
+    assert len(body["stop_warnings"]) >= 1
+    assert len(body["journeys"]) == 1
+    j = body["journeys"][0]
+    assert j["mode"] == "bus"
+    assert j["bus_number"] == "BNG-MRC"
+    assert j["duration_minutes"] == 150
+    assert j["total_fare"] > 0
+
+    # Authenticated user can save a bus journey to SelectedJourney cleanly
+    reg = client.post(
+        "/api/auth/register",
+        json={"email": "bus_tester@tripmind.ai", "name": "Bus Traveller", "password": "Password123!"},
+    )
+    hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    sel = client.post(
+        "/api/travel/select-journey",
+        headers=hdr,
+        json={"mode": "bus", "recommendation_category": "custom", "option_snapshot": j},
+    )
+    assert sel.status_code == 201
+    assert sel.json()["mode"] == "bus"

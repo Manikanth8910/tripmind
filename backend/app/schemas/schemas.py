@@ -1,6 +1,24 @@
+import re
 from datetime import datetime
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+
+def _validate_strict_iso_date(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return v
+    clean = str(v).strip()
+    if not clean:
+        return None
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", clean):
+        raise ValueError("Date must follow YYYY-MM-DD with a valid 4-digit year.")
+    try:
+        dt = datetime.strptime(clean, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError("Invalid calendar date.") from exc
+    if dt.year < 2025 or dt.year > 2031:
+        raise ValueError("Travel date year must be between 2025 and 2031.")
+    return clean
 
 
 # --- Auth & User ---
@@ -14,6 +32,29 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1)
+
+
+class GoogleAuthStatusOut(BaseModel):
+    enabled: bool
+    mode: Literal["oauth_code", "google_identity_services", "not_configured"] = "not_configured"
+    client_id: Optional[str] = None
+    redirect_uris: list[str] = Field(default_factory=list)
+
+
+class GoogleAuthUrlOut(BaseModel):
+    authorization_url: str
+    state: str
+    redirect_uri: str
+
+
+class GoogleAuthCallbackRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=2048)
+    state: str = Field(min_length=8, max_length=4096)
+    redirect_uri: Optional[str] = Field(default=None, max_length=500)
+
+
+class GoogleIdTokenRequest(BaseModel):
+    credential: str = Field(min_length=20, max_length=8192)
 
 
 class TravelProfileUpdate(BaseModel):
@@ -112,8 +153,15 @@ class UserOut(BaseModel):
     email: str
     name: str
     home_city: str
+    auth_provider: str = "local"
+    avatar_url: Optional[str] = None
     created_at: datetime
     profile: Optional[TravelProfileOut] = None
+
+    @field_validator("auth_provider", mode="before")
+    @classmethod
+    def _default_auth_provider(cls, v: Any) -> str:
+        return "local" if not v else str(v)
 
     model_config = {"from_attributes": True}
 
@@ -139,13 +187,22 @@ class RailwaySearchRequest(BaseModel):
 class BusSearchRequest(BaseModel):
     source: str = Field(min_length=2, max_length=120)
     destination: str = Field(min_length=2, max_length=120)
-    travel_date: str = Field(min_length=4, max_length=30)
+    system: Optional[str] = Field(default=None, min_length=2, max_length=40)
+    travel_date: Optional[str] = Field(default=None, min_length=4, max_length=30)
+    departure_time: Optional[str] = Field(default=None, max_length=20)
     travellers: int = Field(default=1, ge=1, le=20)
     bus_type: str = Field(default="any")
     max_budget: Optional[float] = Field(default=None, gt=0)
     preferred_departure_time: str = Field(default="any")
     journey_type: Literal["all", "direct", "connecting"] = "all"
+    include_live_transit: bool = False
 
+    @field_validator("travel_date", mode="before")
+    @classmethod
+    def _val_bus_date(cls, v: Any) -> Optional[str]:
+        if v is None or v == "":
+            return None
+        return _validate_strict_iso_date(v)
 
 class FlightSearchRequest(BaseModel):
     origin: str = Field(min_length=2, max_length=120)
@@ -235,6 +292,11 @@ class MultiDestRoutePreviewRequest(BaseModel):
     accommodation_preference: str = Field(default="balanced")
     interests: list[str] = Field(default_factory=list)
 
+    @field_validator("start_date", mode="before")
+    @classmethod
+    def _val_preview_date(cls, v: Any) -> Optional[str]:
+        return _validate_strict_iso_date(v)
+
 
 class TripStopsUpdateRequest(BaseModel):
     origin: Optional[str] = Field(default=None, min_length=2, max_length=150)
@@ -270,6 +332,33 @@ class TripCreateRequest(BaseModel):
     selected_transport_option: Optional[dict[str, Any]] = None
     selected_accommodation_option: Optional[dict[str, Any]] = None
     recommendations_snapshot: Optional[dict[str, Any]] = None
+    included_spots: list[str] = Field(default_factory=list)
+
+    @field_validator("start_date")
+    @classmethod
+    def _val_trip_start_date(cls, v: str) -> str:
+        checked = _validate_strict_iso_date(v)
+        if not checked:
+            raise ValueError("start_date is required (YYYY-MM-DD).")
+        return checked
+
+
+class NearbySpotsExpenseRequest(BaseModel):
+    origin: str = Field(min_length=2, max_length=150)
+    destination: str = Field(min_length=2, max_length=150)
+    travellers_count: int = Field(default=2, ge=1, le=20)
+    days: int = Field(default=4, ge=1, le=30)
+    accommodation_preference: str = Field(default="balanced")
+    interests: list[str] = Field(default_factory=list)
+    base_transport_cost: Optional[float] = Field(default=None, ge=0)
+    base_trip_cost: Optional[float] = Field(default=None, ge=0)
+    budget_cap: Optional[float] = Field(default=None, gt=0)
+    included_spots: list[str] = Field(default_factory=list)
+    included_hubs: list[str] = Field(default_factory=list)
+
+
+class ConversationalTripParseRequest(BaseModel):
+    prompt: str = Field(min_length=4, max_length=1500)
 
 
 class AccommodationSearchRequest(BaseModel):
@@ -435,9 +524,16 @@ class FeedbackCreateRequest(BaseModel):
 
 
 # --- Group Intelligence ---
+def _strip_required(v: Any, label: str, min_len: int = 1) -> str:
+    clean = str(v or "").strip()
+    if len(clean) < min_len:
+        raise ValueError(f"{label} must be at least {min_len} character(s).")
+    return clean
+
+
 class GroupMemberInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    individual_budget: float = Field(gt=0)
+    individual_budget: float = Field(gt=0, le=10_000_000)
     preferred_transport: str = Field(default="train")
     role: Literal["admin", "member"] = "member"
     interests: list[str] = Field(default_factory=list)
@@ -445,47 +541,111 @@ class GroupMemberInput(BaseModel):
     comfort_requirement: str = Field(default="moderate")
     preferred_activities: list[str] = Field(default_factory=list)
 
+    @field_validator("name")
+    @classmethod
+    def _val_name(cls, v: str) -> str:
+        return _strip_required(v, "Member name", 1)
+
 
 class GroupMemberUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     role: Optional[Literal["admin", "member"]] = None
-    individual_budget: Optional[float] = Field(default=None, gt=0)
+    individual_budget: Optional[float] = Field(default=None, gt=0, le=10_000_000)
     preferred_transport: Optional[str] = None
     accommodation_preference: Optional[str] = None
     comfort_requirement: Optional[str] = None
+    interests: Optional[list[str]] = None
+
+    @field_validator("name")
+    @classmethod
+    def _val_upd_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _strip_required(v, "Member name", 1)
 
 
 class GroupJoinRequest(BaseModel):
     invite_code: str = Field(min_length=4, max_length=24)
-    individual_budget: float = Field(default=15000.0, gt=0)
+    individual_budget: float = Field(default=15000.0, gt=0, le=10_000_000)
     preferred_transport: str = Field(default="train")
     interests: list[str] = Field(default_factory=list)
     accommodation_preference: str = Field(default="balanced")
     comfort_requirement: str = Field(default="moderate")
     preferred_activities: list[str] = Field(default_factory=list)
 
+    @field_validator("invite_code")
+    @classmethod
+    def _val_code(cls, v: str) -> str:
+        return _strip_required(v, "Invite code", 4).upper()
+
 
 class GroupExpenseCreateRequest(BaseModel):
     title: str = Field(min_length=2, max_length=255)
     category: str = Field(default="other")
-    amount: float = Field(gt=0)
+    amount: float = Field(gt=0, le=10_000_000)
     paid_by_member: str = Field(min_length=1, max_length=120)
     split_type: Literal["shared", "individual"] = "shared"
     participants: list[str] = Field(default_factory=list)
     notes: str = Field(default="")
 
+    @field_validator("title")
+    @classmethod
+    def _val_title(cls, v: str) -> str:
+        return _strip_required(v, "Expense title", 2)
+
+    @field_validator("paid_by_member")
+    @classmethod
+    def _val_payer(cls, v: str) -> str:
+        return _strip_required(v, "Payer name", 1)
+
 
 class GroupCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=200)
     origin: str = Field(default="Hyderabad", max_length=150)
-    destination: str = Field(min_length=2, max_length=300)
+    destination: str = Field(min_length=2, max_length=150)
     days: int = Field(default=5, ge=1, le=35)
     trip_id: Optional[int] = None
     members: list[GroupMemberInput] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _val_group(self) -> "GroupCreateRequest":
+        self.name = _strip_required(self.name, "Group name", 2)
+        self.origin = _strip_required(self.origin, "Origin", 2)
+        self.destination = _strip_required(self.destination, "Destination", 2)
+        if self.origin.lower() == self.destination.lower():
+            raise ValueError("Origin and destination must be different cities.")
+        seen: set[str] = set()
+        for m in self.members:
+            key = m.name.lower()
+            if key in seen:
+                raise ValueError(f"Duplicate participant name '{m.name}' is not allowed.")
+            seen.add(key)
+        return self
 
 
 class GroupVoteRequest(BaseModel):
     member_name: str = Field(min_length=1, max_length=120)
     option_id: str = Field(min_length=1, max_length=80)
+
+    @field_validator("member_name")
+    @classmethod
+    def _val_voter(cls, v: str) -> str:
+        return _strip_required(v, "Voter name", 1)
+
+    @field_validator("option_id")
+    @classmethod
+    def _val_opt(cls, v: str) -> str:
+        return _strip_required(v, "Option ID", 1)
+
+
+class GroupCreateTripRequest(BaseModel):
+    start_date: Optional[str] = None
+    option_id: Optional[str] = None
+
+    @field_validator("start_date", mode="before")
+    @classmethod
+    def _val_group_trip_date(cls, v: Any) -> Optional[str]:
+        return _validate_strict_iso_date(v)
 
 
 # --- Disruptions & Recovery ---
@@ -559,3 +719,31 @@ class ProactiveAlertApplyRequest(BaseModel):
     alert_id: str = Field(min_length=2, max_length=100)
     disruption_type: str = Field(min_length=2, max_length=80)
     affected_day: int = Field(default=1, ge=1, le=30)
+
+
+class TicketBookingCreateRequest(BaseModel):
+    use_recommended: bool = False
+    mode: Literal["train", "flight", "bus", "hotel"] = "train"
+    carrier_name: str = Field(default="", max_length=180)
+    service_number: str = Field(default="", max_length=80)
+    booking_ref: str = Field(default="", max_length=80)
+    origin_station: str = Field(default="", max_length=180)
+    destination_station: str = Field(default="", max_length=180)
+    travel_date: Optional[str] = None
+    scheduled_departure: str = Field(default="", max_length=40)
+    scheduled_arrival: str = Field(default="", max_length=40)
+    seat_or_class: str = Field(default="", max_length=60)
+    ticket_cost: float = Field(default=0.0, ge=0, le=10_000_000)
+
+    @field_validator("travel_date", mode="before")
+    @classmethod
+    def _val_booking_date(cls, v: Any) -> Optional[str]:
+        return _validate_strict_iso_date(v)
+
+
+class TicketDelaySignalRequest(BaseModel):
+    status: Literal["delayed", "cancelled", "on_time"] = "delayed"
+    delay_minutes: int = Field(default=120, ge=0, le=2880)
+    reason: str = Field(default="", max_length=500)
+    is_simulated: bool = True
+    affected_day: int = Field(default=1, ge=1, le=35)

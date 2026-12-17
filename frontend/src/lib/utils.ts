@@ -157,7 +157,8 @@ export function formatServiceCode(
   if (mode === "bus") {
     const lower = clean.toLowerCase();
     if (lower.startsWith("bus") || lower.startsWith("coach")) return clean;
-    return `Coach ${clean}`;
+    if (/(?:SLPR|VLV|GAR|ARV|RTC-|INTR)/i.test(clean)) return `Coach ${clean}`;
+    return `Bus ${clean}`;
   }
   if (mode === "train") {
     const lower = clean.toLowerCase();
@@ -375,4 +376,121 @@ export function formatTripOptionLabel(
     parts.push("Confirmed");
   }
   return parts.join(" · ");
+}
+
+export const MAX_TRAVEL_DATE = "2030-12-31";
+export const MIN_FALLBACK_TRAVEL_DATE = "2026-01-01";
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function validateIsoDate(
+  value?: string | null,
+  options?: { allowPast?: boolean; label?: string }
+): string | null {
+  const label = options?.label || "Date";
+  const clean = (value || "").trim();
+  if (!clean) return `${label} is required.`;
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) {
+    return `${label} must use a valid 4-digit year (YYYY-MM-DD).`;
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 2026 || year > 2030) {
+    return `${label} year must be between 2026 and 2030.`;
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(probe.getTime()) ||
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return `${label} is not a valid calendar date.`;
+  }
+  if (!options?.allowPast) {
+    const today = getTodayIsoDate();
+    if (clean < today) {
+      return `${label} cannot be in the past (must be ${today} or later).`;
+    }
+  }
+  return null;
+}
+
+export function validateDateRange(
+  start?: string | null,
+  end?: string | null,
+  options?: { requireEnd?: boolean; maxDays?: number; allowPast?: boolean }
+): string | null {
+  const startErr = validateIsoDate(start, {
+    allowPast: options?.allowPast,
+    label: "Departure date",
+  });
+  if (startErr) return startErr;
+
+  const cleanEnd = (end || "").trim();
+  if (!cleanEnd) {
+    return options?.requireEnd ? "Return date is required." : null;
+  }
+
+  const endErr = validateIsoDate(cleanEnd, {
+    allowPast: options?.allowPast,
+    label: "Return date",
+  });
+  if (endErr) return endErr;
+
+  if (cleanEnd < (start || "").trim()) {
+    return "Return date cannot be earlier than departure date.";
+  }
+
+  const maxDays = options?.maxDays ?? 21;
+  const sDate = new Date(`${(start || "").trim()}T00:00:00Z`);
+  const eDate = new Date(`${cleanEnd}T00:00:00Z`);
+  const days = Math.round((eDate.getTime() - sDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  if (days > maxDays) {
+    return `Trip duration cannot exceed ${maxDays} days (selected ${days} days).`;
+  }
+  return null;
+}
+
+const PROVIDER_SOURCE_LABELS: Record<string, string> = {
+  demo_bus_corridors: "Published Bus Corridor",
+  reclaim_city_gtfs: "Reclaim City GTFS",
+  reclaim_city_gps: "Reclaim City Live GPS",
+  authorized_bus_api: "Live Bus Feed",
+  simulated_irctc_demo: "Published Rail Schedule",
+  railradar_api: "RailRadar Live",
+  authorized_rail_api: "Live Rail Feed",
+  demo_flight_dataset: "Published Flight Schedule",
+  duffel_api: "Duffel Live",
+  serpapi_google_flights: "Google Flights Live",
+  aviationstack_api: "Aviationstack Live",
+  demo_estimate: "Estimated Stay Rates",
+  authorized_hotel_api: "Live Hotel Provider",
+  demo_memory: "Local Memory",
+  live_hindsight: "Hindsight Cloud",
+  local_fallback: "Local Memory",
+  google_oauth_live: "Google OAuth Active",
+  google_identity_services: "Google Client ID Active",
+  not_configured: "Awaiting Setup",
+  demo_mode: "Published Schedules",
+  openweathermap_live: "OpenWeatherMap Live",
+  open_meteo_with_seasonal_fallback: "Open-Meteo Weather",
+};
+
+export function formatProviderSourceLabel(
+  raw?: string | null,
+  fallback = "Published Schedule"
+): string {
+  if (!raw) return fallback;
+  const key = raw.trim();
+  if (PROVIDER_SOURCE_LABELS[key]) return PROVIDER_SOURCE_LABELS[key];
+  return titleCase(key);
 }

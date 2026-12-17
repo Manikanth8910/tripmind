@@ -88,7 +88,7 @@ const QUICK_ACTIONS: CommandEntry[] = [
     searchBlob: "reality checker audit timing feasibility warnings",
   },
   {
-    id: "act-hindsight-demo",
+    id: "act-hindsight-twin",
     group: "Actions",
     title: "Inspect Hindsight Learning & Digital Twin",
     subtitle: "Compare Without vs With Hindsight personalisation",

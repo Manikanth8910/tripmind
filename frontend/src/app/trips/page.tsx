@@ -350,7 +350,7 @@ export default function MyTripsPage() {
                         {sj.mode}
                       </Badge>
                       <Badge variant={snap.is_live ? "olive" : "amber"}>
-                        {snap.is_live ? "Live" : "Demo"}
+                        {snap.is_live ? "Live" : "Scheduled"}
                       </Badge>
                     </div>
                     <p className="font-medium text-sm text-[#30251F]">

@@ -25,6 +25,7 @@ from app.schemas.schemas import (
     GroupJoinRequest,
     GroupMemberInput,
     GroupMemberUpdate,
+    GroupCreateTripRequest,
     GroupVoteRequest,
 )
 from app.services.travel_search_service import travel_search_service
@@ -365,10 +366,16 @@ def add_group_member(
     group = _get_accessible_group(db, group_id, current_user)
     _require_group_admin(group, current_user)
 
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Participant name cannot be empty.")
+    if any(m.name.strip().lower() == clean_name.lower() for m in group.members):
+        raise HTTPException(status_code=400, detail=f"Participant '{clean_name}' is already in the group.")
+
     member = GroupMember(
         group_id=group.id,
         role=payload.role,
-        name=payload.name.strip(),
+        name=clean_name,
         individual_budget=payload.individual_budget,
         preferred_transport=payload.preferred_transport,
         interests=payload.interests,
@@ -381,6 +388,59 @@ def add_group_member(
     db.refresh(group)
     _recompute_group_analysis(db, group)
     return _serialize_group(db, group, current_user)
+
+
+def _find_group_member(group, raw_name: str):
+    target = (raw_name or "").strip().lower()
+    if not target:
+        return None
+    for m in group.members:
+        if m.name.strip().lower() == target:
+            return m
+    return None
+
+
+def _pick_compromise_for_trip(group, explicit_option_id: str | None) -> tuple[str, str, str, float, str]:
+    analysis = group.analysis_result or {}
+    summary = analysis.get("budget_summary") or {}
+    feasible_pp = float(summary.get("feasible_shared_budget", 15000.0))
+    min_pp = float(summary.get("min_individual_budget", feasible_pp))
+    avg_pp = float(summary.get("average_budget", feasible_pp))
+
+    option_configs = {
+        "opt_split_harmony": ("Split-Morning Harmony Plan", "balanced", feasible_pp, "balanced"),
+        "opt_budget_anchor": ("Strict-Budget Anchor Plan", "budget", min_pp, "budget"),
+        "opt_comfort_central": ("Central Comfort & Zero-Friction Plan", "comfort", avg_pp, "comfort"),
+    }
+    valid_ids = {o.get("option_id") for o in (group.compromise_options or []) if o.get("option_id")}
+    if not valid_ids:
+        valid_ids = set(option_configs.keys())
+
+    chosen_id = None
+    if explicit_option_id:
+        clean_opt = explicit_option_id.strip()
+        if clean_opt not in valid_ids:
+            raise HTTPException(status_code=400, detail="Invalid compromise option selected.")
+        chosen_id = clean_opt
+    else:
+        vote_counts: dict[str, int] = {}
+        for v in group.votes:
+            if v.option_id in valid_ids:
+                vote_counts[v.option_id] = vote_counts.get(v.option_id, 0) + 1
+        if vote_counts:
+            priority = {"opt_split_harmony": 3, "opt_budget_anchor": 2, "opt_comfort_central": 1}
+            chosen_id = max(
+                vote_counts.keys(),
+                key=lambda oid: (vote_counts[oid], priority.get(oid, 0)),
+            )
+        else:
+            chosen_id = "opt_split_harmony"
+
+    title, tier, budget_pp, accomm = option_configs.get(
+        chosen_id,
+        option_configs["opt_split_harmony"],
+    )
+    return chosen_id, title, tier, max(500.0, round(budget_pp, 2)), accomm
 
 
 @router.patch("/api/groups/{group_id}/members/{member_id}")
@@ -397,7 +457,33 @@ def update_group_member(
     if not member:
         raise HTTPException(status_code=404, detail="Group member not found.")
 
-    for f in ("role", "individual_budget", "preferred_transport", "accommodation_preference", "comfort_requirement"):
+    if payload.role == "member" and (member.role or "member") == "admin":
+        if member.user_id and member.user_id == group.owner_id:
+            raise HTTPException(status_code=400, detail="Group creator must remain an admin.")
+        admin_count = sum(1 for m in group.members if (m.role or "member") == "admin")
+        if admin_count <= 1:
+            raise HTTPException(status_code=400, detail="Group must retain at least one admin.")
+
+    if payload.name is not None:
+        new_name = payload.name.strip()
+        old_name = member.name
+        if new_name.lower() != old_name.strip().lower():
+            if any(m.id != member.id and m.name.strip().lower() == new_name.lower() for m in group.members):
+                raise HTTPException(status_code=400, detail=f"Participant '{new_name}' is already in the group.")
+            member.name = new_name
+            for vote in group.votes:
+                if vote.member_name.strip().lower() == old_name.strip().lower():
+                    vote.member_name = new_name
+            for exp in group.group_expenses:
+                if exp.paid_by_member.strip().lower() == old_name.strip().lower():
+                    exp.paid_by_member = new_name
+                if exp.participants:
+                    exp.participants = [
+                        new_name if str(p).strip().lower() == old_name.strip().lower() else p
+                        for p in exp.participants
+                    ]
+
+    for f in ("role", "individual_budget", "preferred_transport", "accommodation_preference", "comfort_requirement", "interests"):
         val = getattr(payload, f)
         if val is not None:
             setattr(member, f, val)
@@ -419,6 +505,33 @@ def remove_group_member(
     member = db.query(GroupMember).filter(GroupMember.id == member_id, GroupMember.group_id == group.id).first()
     if not member:
         raise HTTPException(status_code=404, detail="Group member not found.")
+    if len(group.members) <= 1:
+        raise HTTPException(status_code=400, detail="A group trip must keep at least one participant.")
+    if member.user_id and member.user_id == group.owner_id:
+        raise HTTPException(status_code=400, detail="Cannot remove the group creator.")
+    if (member.role or "member") == "admin":
+        remaining_admins = sum(
+            1 for m in group.members if m.id != member.id and (m.role or "member") == "admin"
+        )
+        if remaining_admins == 0:
+            raise HTTPException(status_code=400, detail="Promote another member to admin before removing the only admin.")
+
+    target_lower = member.name.strip().lower()
+    for exp in group.group_expenses:
+        in_payer = exp.paid_by_member.strip().lower() == target_lower
+        exp_parts = exp.participants or []
+        in_shared_all = exp.split_type == "shared" and len(exp_parts) == 0
+        in_participants = any(str(p).strip().lower() == target_lower for p in exp_parts)
+        if in_payer or in_participants or in_shared_all:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot remove {member.name} while they appear on recorded group expenses. Delete those expenses first.",
+            )
+
+    for vote in list(group.votes):
+        if vote.member_name.strip().lower() == target_lower:
+            db.delete(vote)
+
     db.delete(member)
     db.commit()
     db.refresh(group)
@@ -446,11 +559,21 @@ def vote_group_option(
 ):
     group = _get_accessible_group(db, group_id, current_user)
 
+    member_obj = _find_group_member(group, payload.member_name)
+    if not member_obj:
+        raise HTTPException(status_code=400, detail=f"Voter '{payload.member_name}' is not a member of this group.")
+    if not _is_group_admin(group, current_user) and member_obj.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You can only cast or change your own vote.")
+
+    valid_options = {o.get("option_id") for o in (group.compromise_options or []) if o.get("option_id")}
+    if valid_options and payload.option_id not in valid_options:
+        raise HTTPException(status_code=400, detail="Invalid compromise option.")
+
     existing = (
         db.query(GroupVote)
         .filter(
             GroupVote.group_id == group.id,
-            GroupVote.member_name == payload.member_name.strip(),
+            GroupVote.member_name == member_obj.name,
         )
         .first()
     )
@@ -460,7 +583,7 @@ def vote_group_option(
         db.add(
             GroupVote(
                 group_id=group.id,
-                member_name=payload.member_name.strip(),
+                member_name=member_obj.name,
                 option_id=payload.option_id,
             )
         )
@@ -477,14 +600,29 @@ def add_group_expense(
     db: Session = Depends(get_db),
 ):
     group = _get_accessible_group(db, group_id, current_user)
+    payer_member = _find_group_member(group, payload.paid_by_member)
+    if not payer_member:
+        raise HTTPException(status_code=400, detail=f"Payer '{payload.paid_by_member}' is not a member of this group.")
+
+    canon_participants: list[str] = []
+    for raw_p in (payload.participants or []):
+        matched = _find_group_member(group, raw_p)
+        if not matched:
+            raise HTTPException(status_code=400, detail=f"Participant '{raw_p}' is not a member of this group.")
+        if matched.name not in canon_participants:
+            canon_participants.append(matched.name)
+
+    if payload.split_type == "individual" and not canon_participants:
+        canon_participants = [payer_member.name]
+
     exp = GroupExpense(
         group_id=group.id,
         title=payload.title.strip(),
         category=payload.category,
         amount=payload.amount,
-        paid_by_member=payload.paid_by_member.strip(),
+        paid_by_member=payer_member.name,
         split_type=payload.split_type,
-        participants=payload.participants,
+        participants=canon_participants,
         notes=payload.notes,
     )
     db.add(exp)
@@ -517,20 +655,27 @@ def delete_group_expense(
 @router.post("/api/groups/{group_id}/create-trip", status_code=status.HTTP_201_CREATED)
 def create_trip_for_group(
     group_id: int,
+    payload: GroupCreateTripRequest | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     group = _get_accessible_group(db, group_id, current_user)
     _require_group_admin(group, current_user)
     analysis = group.analysis_result or {}
-    feasible_pp = float((analysis.get("budget_summary") or {}).get("feasible_shared_budget", 15000.0))
+    opt_id, opt_title, selected_tier, budget_pp, accomm_pref = _pick_compromise_for_trip(
+        group, payload.option_id if payload else None
+    )
     travellers = max(1, len(group.members))
     common_ints = list(analysis.get("common_interests") or ["Nature", "Sightseeing"])
     tr_mode = analysis.get("preferred_transport_consensus", "train")
     if tr_mode not in {"train", "flight"}:
         tr_mode = "train"
     rec_tr = (analysis.get("recommended_transport") or {}).get(tr_mode)
-    start_date = (datetime.now(timezone.utc).date() + timedelta(days=21)).strftime("%Y-%m-%d")
+    start_date = (
+        payload.start_date
+        if payload and payload.start_date
+        else (datetime.now(timezone.utc).date() + timedelta(days=21)).strftime("%Y-%m-%d")
+    )
 
     plan = orchestrator.plan_trip(
         db=db,
@@ -540,13 +685,13 @@ def create_trip_for_group(
         start_date=start_date,
         days=group.days,
         travellers_count=travellers,
-        budget_per_person=feasible_pp,
-        total_budget=round(feasible_pp * travellers, 2),
+        budget_per_person=budget_pp,
+        total_budget=round(budget_pp * travellers, 2),
         transportation_preference=tr_mode,
-        accommodation_preference="balanced",
+        accommodation_preference=accomm_pref,
         interests=common_ints,
         travel_pace="moderate",
-        selected_tier="balanced",
+        selected_tier=selected_tier,
         use_hindsight=False,
         selected_transport_option=rec_tr,
     )
@@ -560,21 +705,24 @@ def create_trip_for_group(
         end_date=plan["end_date"],
         days=group.days,
         travellers_count=travellers,
-        budget_per_person=feasible_pp,
+        budget_per_person=budget_pp,
         total_budget=plan["total_budget"],
         transportation_preference=tr_mode,
-        accommodation_preference="balanced",
+        accommodation_preference=accomm_pref,
         interests=common_ints,
         travel_pace="moderate",
         status="planned",
-        selected_tier="balanced",
+        selected_tier=selected_tier,
         plan_variants=plan["plan_variants"],
         recommended_transport=plan["recommended_transport"],
         recommended_accommodation=plan["recommended_accommodation"],
         budget_breakdown=plan["budget_breakdown"],
         reality_check=plan["reality_check"],
         memory_influence=plan["memory_influence"],
-        reasoning_summary=f"Balanced group itinerary generated for {travellers} members ({group.name}). " + plan["reasoning_summary"],
+        reasoning_summary=(
+            f"Group itinerary generated from '{opt_title}' for {travellers} members ({group.name}). "
+            + plan["reasoning_summary"]
+        ),
     )
     db.add(trip)
     db.flush()
@@ -606,7 +754,10 @@ def create_trip_for_group(
     group.trip_id = trip.id
     db.commit()
     db.refresh(trip)
+    db.refresh(group)
     return {
         "trip": _serialize_trip(trip),
         "group_id": group.id,
+        "selected_option": opt_id,
+        "group": _serialize_group(db, group, current_user),
     }

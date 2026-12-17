@@ -351,6 +351,22 @@ interface TripDetail {
     };
   };
   itinerary_items: ItineraryItem[];
+  booked_tickets?: Array<{
+    id: number;
+    mode: string;
+    carrier_name: string;
+    service_number: string;
+    booking_ref: string;
+    travel_date: string;
+    scheduled_departure: string;
+    scheduled_arrival: string;
+    seat_or_class: string;
+    ticket_cost: number;
+    booking_status: string;
+    delay_minutes: number;
+    delay_reason: string;
+    disruption_id: number | null;
+  }>;
 }
 
 export default function TripDetailsPage() {
@@ -388,6 +404,28 @@ export default function TripDetailsPage() {
   const [isOfflineCached, setIsOfflineCached] = useState(false);
   const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
   const [showPocketPass, setShowPocketPass] = useState(false);
+  const [prepChecks, setPrepChecks] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(`tripmind_checklist_${tripId}`);
+      if (saved) setPrepChecks(JSON.parse(saved) as Record<string, boolean>);
+    } catch {
+      // Ignore invalid local checklist JSON
+    }
+  }, [tripId]);
+
+  const togglePrepCheck = (key: string) => {
+    setPrepChecks((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(`tripmind_checklist_${tripId}`, JSON.stringify(next));
+      } catch {
+        // Ignore storage write failure
+      }
+      return next;
+    });
+  };
 
   // Add itinerary item state
   const [newDay, setNewDay] = useState(2);
@@ -452,6 +490,8 @@ export default function TripDetailsPage() {
     insights: string[];
   } | null>(null);
   const [learningOutcome, setLearningOutcome] = useState(false);
+  const [ticketPnr, setTicketPnr] = useState("");
+  const [ticketBusy, setTicketBusy] = useState(false);
 
   const loadTrip = useCallback(async () => {
     try {
@@ -484,6 +524,95 @@ export default function TripDetailsPage() {
       setError(err instanceof Error ? err.message : "Failed to retain outcome learnings.");
     } finally {
       setLearningOutcome(false);
+    }
+  };
+
+  const handleConfirmRecommendedTicket = async () => {
+    if (!trip) return;
+    setTicketBusy(true);
+    setError(null);
+    setToast(null);
+    try {
+      const isFlightMode =
+        trip.selected_journey_snapshot?.mode === "flight" ||
+        trip.recommended_transport?.mode === "flight" ||
+        Boolean(trip.recommended_transport?.flight_number);
+      const modeGuess = isFlightMode ? "flight" : "train";
+      const res = await apiRequest<{
+        ticket: { carrier_name: string; service_number: string; booking_ref: string };
+      }>(`/api/trips/${trip.id}/bookings`, {
+        method: "POST",
+        body: JSON.stringify({
+          use_recommended: true,
+          mode: modeGuess,
+          booking_ref: ticketPnr.trim(),
+        }),
+      });
+      setTicketPnr("");
+      await loadTrip();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tripmind:alerts-updated"));
+      }
+      setToast(
+        `Ticket confirmed (${res.ticket.carrier_name}${
+          res.ticket.service_number ? ` #${res.ticket.service_number}` : ""
+        }) — automated delay monitoring active.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not confirm ticket booking.");
+    } finally {
+      setTicketBusy(false);
+    }
+  };
+
+  const handleCheckTripTicketDelays = async () => {
+    if (!trip) return;
+    setTicketBusy(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ delayed_count: number; newly_alerted: unknown[] }>(
+        `/api/bookings/check-delays?trip_id=${trip.id}`,
+        { method: "POST" }
+      );
+      await loadTrip();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tripmind:alerts-updated"));
+      }
+      setToast(
+        res.delayed_count > 0
+          ? `${res.delayed_count} ticket delay alert(s) active — auto-recovery plans ready in Rescue Centre.`
+          : "All booked tickets for this journey are currently on schedule."
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Delay check failed.");
+    } finally {
+      setTicketBusy(false);
+    }
+  };
+
+  const handleSimulateTripTicketDelay = async (bookingId: number) => {
+    setTicketBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/bookings/${bookingId}/delay-signal`, {
+        method: "POST",
+        body: JSON.stringify({
+          status: "delayed",
+          delay_minutes: 120,
+          reason: "Inbound transit delayed by 120 mins — onward transfers and Day 1 check-in impacted.",
+          is_simulated: true,
+          affected_day: 1,
+        }),
+      });
+      await loadTrip();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tripmind:alerts-updated"));
+      }
+      setToast("Delay alert triggered (+120m) & cascading recovery options generated!");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not trigger delay alert.");
+    } finally {
+      setTicketBusy(false);
     }
   };
 
@@ -990,6 +1119,47 @@ export default function TripDetailsPage() {
 
       {trip && (
         <div className="space-y-8">
+          {/* Urgent Booked Ticket Delay Alert Strip */}
+          {(trip.booked_tickets || []).some(
+            (tk) => tk.booking_status === "delayed" || tk.booking_status === "cancelled" || tk.delay_minutes > 0
+          ) && (
+            <div className="rounded-2xl border border-[#E5C7C0] bg-[#F8EAE6] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="h-5 w-5 text-[#8F4133] mt-0.5 shrink-0" />
+                <div className="space-y-0.5 text-xs">
+                  <p className="text-sm font-semibold text-[#7A3427]">
+                    Booked Ticket Delay Alert on This Trip
+                  </p>
+                  {(trip.booked_tickets || [])
+                    .filter((tk) => tk.booking_status === "delayed" || tk.booking_status === "cancelled" || tk.delay_minutes > 0)
+                    .map((tk) => (
+                      <p key={`alert-tk-${tk.id}`} className="text-[#30251F]">
+                        <strong>{tk.carrier_name}</strong>
+                        {tk.service_number ? ` (#${tk.service_number})` : ""}
+                        {tk.booking_ref ? ` · PNR ${tk.booking_ref}` : ""} —{" "}
+                        {tk.booking_status === "cancelled"
+                          ? "Cancelled"
+                          : `Delayed +${tk.delay_minutes}m`}
+                        {tk.delay_reason ? `: ${tk.delay_reason}` : ""}
+                      </p>
+                    ))}
+                </div>
+              </div>
+              <Link
+                href={(() => {
+                  const delayed = (trip.booked_tickets || []).find((tk) => tk.disruption_id);
+                  return delayed?.disruption_id
+                    ? `/rescue?disruptionId=${delayed.disruption_id}`
+                    : `/rescue?tripId=${trip.id}`;
+                })()}
+              >
+                <Button size="sm" variant="primary">
+                  Open Auto-Recovery Plans →
+                </Button>
+              </Link>
+            </div>
+          )}
+
           {/* Destination Hero Banner */}
           <section className="relative rounded-3xl overflow-hidden border border-[#E6DDCF] shadow-[0_12px_36px_rgba(48,37,31,0.08)]">
             <div className="h-64 sm:h-80 relative">
@@ -1232,7 +1402,7 @@ export default function TripDetailsPage() {
                         Selected Transport
                       </p>
                       <Badge variant={isLive ? "olive" : "amber"}>
-                        {isLive ? "Live" : "Demo"}
+                        {isLive ? "Live" : "Scheduled"}
                       </Badge>
                     </div>
                     <p className="font-editorial text-xl text-[#30251F] mt-2 leading-snug">
@@ -1329,6 +1499,90 @@ export default function TripDetailsPage() {
                         </a>
                       )}
                     </div>
+                  </div>
+
+                  {/* Booked Ticket & Delay Watch Controls */}
+                  <div className="pt-3 border-t border-[#E6DDCF]/75 space-y-2 text-xs">
+                    {(trip.booked_tickets || []).length > 0 ? (
+                      (trip.booked_tickets || []).map((tk) => {
+                        const delayed = tk.booking_status === "delayed" || tk.booking_status === "cancelled" || tk.delay_minutes > 0;
+                        return (
+                          <div
+                            key={`tk-card-${tk.id}`}
+                            className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                              delayed ? "bg-[#F8EAE6] border-[#E5C7C0]" : "bg-[#EEF0E6]/75 border-[#D6DAC9]"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#30251F]">
+                                {delayed
+                                  ? tk.booking_status === "cancelled"
+                                    ? `Cancelled · ${tk.carrier_name}`
+                                    : `Delayed +${tk.delay_minutes}m · ${tk.carrier_name}`
+                                  : `Ticket Monitored · ${tk.carrier_name}`}
+                                {tk.booking_ref ? ` (${tk.booking_ref})` : ""}
+                              </p>
+                              <p className="text-[11px] text-[#75675A]">
+                                {tk.travel_date}
+                                {tk.scheduled_departure ? ` · Dep ${tk.scheduled_departure}` : ""}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={ticketBusy}
+                                onClick={handleCheckTripTicketDelays}
+                              >
+                                Check Delays
+                              </Button>
+                              {!delayed ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={ticketBusy}
+                                  onClick={() => handleSimulateTripTicketDelay(tk.id)}
+                                >
+                                  Test +120m Delay
+                                </Button>
+                              ) : (
+                                <Link
+                                  href={
+                                    tk.disruption_id
+                                      ? `/rescue?disruptionId=${tk.disruption_id}`
+                                      : `/rescue?tripId=${trip.id}`
+                                  }
+                                >
+                                  <Button type="button" size="sm" variant="primary">
+                                    Recovery →
+                                  </Button>
+                                </Link>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Input
+                          placeholder="Optional PNR / Booking Ref"
+                          value={ticketPnr}
+                          onChange={(e) => setTicketPnr(e.target.value)}
+                          className="h-9 flex-1 min-w-[140px] text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="primary"
+                          disabled={ticketBusy}
+                          onClick={handleConfirmRecommendedTicket}
+                        >
+                          {ticketBusy ? "Saving..." : "Confirm Ticket & Watch Delays"}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </Card>
               );
@@ -1470,6 +1724,7 @@ export default function TripDetailsPage() {
                     <span className="text-[#75675A] mr-1">Quick adjustments:</span>
                     {[
                       "Make Day 2 more relaxed",
+                      "I'm tired, skip next attraction & move to tomorrow",
                       "Swap outdoor on Day 1 for indoor cafe",
                       "Fix timing overlaps",
                       "Keep paid stops under ₹200",
@@ -2443,6 +2698,79 @@ export default function TripDetailsPage() {
                   </CardContent>
                 </Card>
               )}
+
+              {/* Section 2E: Pre-Departure & Execution Readiness Checklist */}
+              {(() => {
+                const tr = trip.recommended_transport || {};
+                const stay = (trip as unknown as { recommended_accommodation?: { name?: string } })
+                  .recommended_accommodation;
+                const checkItems = [
+                  {
+                    id: "boarding",
+                    label: `Confirm ${tr.train_name || tr.airline_name || tr.mode || "transit"} boarding (${tr.departure_time || "check schedule"})`,
+                  },
+                  {
+                    id: "stay",
+                    label: `Verify check-in window & address at ${stay?.name || trip.destination + " Stay"}`,
+                  },
+                  {
+                    id: "offline",
+                    label: "Download .ICS calendar & verify Offline Pocket Pass helplines",
+                  },
+                  {
+                    id: "weather",
+                    label:
+                      proactiveAlerts.length > 0
+                        ? `Review ${proactiveAlerts.length} proactive weather/buffer alert(s)`
+                        : "Confirm weather forecast & rain backup readiness",
+                  },
+                  {
+                    id: "ids",
+                    label: "Pack photo IDs, ticket PNR/confirmation & emergency reserve",
+                  },
+                ];
+                const doneCount = checkItems.filter((c) => prepChecks[c.id]).length;
+                return (
+                  <Card className="no-print">
+                    <CardHeader className="border-b border-[#E6DDCF] flex flex-row items-center justify-between gap-2">
+                      <div>
+                        <SectionLabel>Execution Companion</SectionLabel>
+                        <h3 className="font-editorial text-xl text-[#30251F] mt-0.5">
+                          Pre-Departure &amp; In-Trip Checklist
+                        </h3>
+                      </div>
+                      <Badge variant={doneCount === checkItems.length ? "olive" : "default"}>
+                        {doneCount}/{checkItems.length} Ready
+                      </Badge>
+                    </CardHeader>
+                    <CardContent className="pt-4 space-y-2 text-xs">
+                      {checkItems.map((item) => {
+                        const checked = Boolean(prepChecks[item.id]);
+                        return (
+                          <label
+                            key={item.id}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                              checked
+                                ? "bg-[#EEF0E6]/80 border-[#D6DAC9] text-[#454E35]"
+                                : "bg-[#F8F4EA] border-[#E6DDCF] text-[#30251F]"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => togglePrepCheck(item.id)}
+                              className="mt-0.5 accent-[#5B6647]"
+                            />
+                            <span className={checked ? "line-through opacity-80" : ""}>
+                              {item.label}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </CardContent>
+                  </Card>
+                );
+              })()}
             </div>
           </div>
 
@@ -2593,6 +2921,17 @@ export default function TripDetailsPage() {
                                 )}
                               <span>· Popularity {attr.popularity_score ?? "—"}</span>
                               <span>· Suitability {attr.personal_suitability_score ?? "—"}</span>
+                              {!isIncluded && (
+                                <span className="font-semibold text-[#8D613A]">
+                                  · Est. if added:{" "}
+                                  {attr.cost_inr && attr.cost_inr > 0
+                                    ? `+${formatINR(attr.cost_inr * trip.travellers_count)} entry`
+                                    : "Free entry"}
+                                  {attr.distance_from_center_km && attr.distance_from_center_km > 1.2
+                                    ? ` + ~${formatINR(Math.round(Math.max(80, attr.distance_from_center_km * 35)))} local ride`
+                                    : ""}
+                                </span>
+                              )}
                             </div>
                           </div>
 

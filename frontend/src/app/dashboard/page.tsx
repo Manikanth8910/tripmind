@@ -40,7 +40,20 @@ interface DashboardData {
     memories_retained: number;
     recent_searches_count?: number;
     saved_journeys_count?: number;
+    booked_tickets_count?: number;
+    delayed_tickets_count?: number;
   };
+  delayed_tickets?: Array<{
+    id: number;
+    trip_id: number | null;
+    carrier_name: string;
+    service_number: string;
+    booking_ref: string;
+    delay_minutes: number;
+    booking_status: string;
+    delay_reason: string;
+    disruption_id: number | null;
+  }>;
   recent_searches?: Array<{
     id: number;
     origin: string;
@@ -310,22 +323,34 @@ export default function DashboardPage() {
             </Link>
           </section>
 
-          {/* Pending Alerts Strip (only prominent when disruptions exist) */}
-          {data.active_disruptions.length > 0 && (
-            <section className="rounded-2xl border border-[#E6D3BC] bg-[#F7EFE4] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {/* Pending Alerts Strip (only prominent when disruptions or delayed tickets exist) */}
+          {(data.active_disruptions.length > 0 || (data.delayed_tickets?.length ?? 0) > 0) && (
+            <section className="rounded-2xl border border-[#E5C7C0] bg-[#F8EAE6] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
-                <AlertTriangle className="h-5 w-5 text-[#9B6A3A] mt-0.5 shrink-0" />
+                <AlertTriangle className="h-5 w-5 text-[#8F4133] mt-0.5 shrink-0" />
                 <div>
                   <p className="text-sm font-medium text-[#30251F]">
-                    {data.active_disruptions.length} Active Disruption Alert
-                    {data.active_disruptions.length > 1 ? "s" : ""} Requiring Attention
+                    {(data.delayed_tickets?.length ?? 0) > 0
+                      ? `${data.delayed_tickets?.length} Booked Ticket Delay Alert${(data.delayed_tickets?.length ?? 0) > 1 ? "s" : ""}`
+                      : `${data.active_disruptions.length} Active Disruption Alert${data.active_disruptions.length > 1 ? "s" : ""} Requiring Attention`}
                   </p>
                   <p className="text-xs text-[#75675A] mt-0.5">
-                    {data.active_disruptions[0].title} — cascading itinerary & recovery plans ready.
+                    {data.delayed_tickets?.[0]
+                      ? `${data.delayed_tickets[0].carrier_name} ${
+                          data.delayed_tickets[0].service_number ? `#${data.delayed_tickets[0].service_number}` : ""
+                        } delayed +${data.delayed_tickets[0].delay_minutes}m — auto-generated recovery plans ready.`
+                      : `${data.active_disruptions[0].title} — cascading itinerary & recovery plans ready.`}
                   </p>
                 </div>
               </div>
-              <Link href="/rescue" className="shrink-0">
+              <Link
+                href={
+                  data.delayed_tickets?.[0]?.disruption_id
+                    ? `/rescue?disruptionId=${data.delayed_tickets[0].disruption_id}`
+                    : "/rescue"
+                }
+                className="shrink-0"
+              >
                 <Button variant="primary" size="sm">
                   Open Rescue Centre
                 </Button>
@@ -497,7 +522,7 @@ export default function DashboardPage() {
                           </p>
                         </div>
                         <Badge variant={s.is_live ? "olive" : "amber"}>
-                          {s.is_live ? "Live" : "Demo"}
+                          {s.is_live ? "Live" : "Scheduled"}
                         </Badge>
                       </Link>
                     ))

@@ -1,4 +1,5 @@
 from typing import Any, Optional
+from app.services.geo_service import recommend_local_transport
 
 
 _TIER_TYPE_MAP = {
@@ -87,6 +88,16 @@ class AccommodationAgent:
                     score += 22.0
 
             total_stay_cost = int(nightly * nights * rooms_needed)
+            commute_rec = recommend_local_transport(
+                max(0.3, dist_attr), travellers=travellers, budget_tier=tier
+            )
+            one_way_commute = float(
+                (commute_rec.get("best_option") or {}).get("estimated_fare_inr") or 0.0
+            )
+            additional_local_transport_cost = (
+                0 if dist_attr <= 1.2 else int(round(one_way_commute * 2.0 * max(1, days)))
+            )
+            effective_stay_cost = int(total_stay_cost + additional_local_transport_cost)
             ranked.append(
                 {
                     **stay,
@@ -103,7 +114,10 @@ class AccommodationAgent:
                     "price_per_night": int(nightly),
                     "total_stay_cost": total_stay_cost,
                     "total_estimated_stay_cost": total_stay_cost,
+                    "additional_local_transport_cost": additional_local_transport_cost,
+                    "effective_accommodation_cost": effective_stay_cost,
                     "cost_per_person": round(total_stay_cost / max(1, travellers), 2),
+                    "effective_cost_per_person": round(effective_stay_cost / max(1, travellers), 2),
                     "is_live": bool(stay.get("is_live", False)),
                     "data_source": stay.get("data_source") or "demo_estimate",
                     "booking_url": stay.get("booking_url"),

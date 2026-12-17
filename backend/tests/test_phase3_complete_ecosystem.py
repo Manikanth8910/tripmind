@@ -409,3 +409,175 @@ def test_6_advanced_budget_manager_9_categories_crud_and_overruns(client):
     d = client.delete(f"/api/expenses/{exp_id}", headers=headers)
     assert d.status_code == 200
     assert d.json()["summary"]["total_actual"] == 0.0
+
+
+def test_7_smart_group_validation_settlements_and_vote_trip(client):
+    owner_hdr = _register_and_headers(client, "p3_grp7_owner@tripmind.ai", "Aarav Rao")
+    member_hdr = _register_and_headers(client, "p3_grp7_mem@tripmind.ai", "Diya Sen")
+
+    # Reject origin == destination and duplicate initial member names
+    same_city = client.post(
+        "/api/groups",
+        headers=owner_hdr,
+        json={"name": "Bad Group", "origin": "Ooty", "destination": "ooty", "days": 3, "members": []},
+    )
+    assert same_city.status_code == 422
+
+    dup_init = client.post(
+        "/api/groups",
+        headers=owner_hdr,
+        json={
+            "name": "Dup Members",
+            "origin": "Hyderabad",
+            "destination": "Ooty",
+            "days": 3,
+            "members": [
+                {"name": "Aarav Rao", "individual_budget": 15000, "role": "admin"},
+                {"name": "aarav rao", "individual_budget": 12000},
+            ],
+        },
+    )
+    assert dup_init.status_code == 422
+
+    # Solo start automatically adds creator as admin
+    grp = client.post(
+        "/api/groups",
+        headers=owner_hdr,
+        json={"name": "Nilgiri Escape", "origin": "Hyderabad", "destination": "Ooty", "days": 4, "members": []},
+    )
+    assert grp.status_code == 201
+    gdata = grp.json()
+    gid = gdata["id"]
+    invite_code = gdata["invite_code"]
+    assert len(gdata["members"]) == 1
+    owner_member_id = gdata["members"][0]["id"]
+
+    # Cannot delete last member / creator
+    del_last = client.delete(f"/api/groups/{gid}/members/{owner_member_id}", headers=owner_hdr)
+    assert del_last.status_code == 400
+
+    # Member joins via code; second member added by admin; duplicate rejected
+    joined = client.post(
+        "/api/groups/join",
+        headers=member_hdr,
+        json={"invite_code": invite_code, "individual_budget": 10000, "preferred_transport": "train"},
+    )
+    assert joined.status_code == 200
+    assert client.post(
+        f"/api/groups/{gid}/members",
+        headers=owner_hdr,
+        json={"name": "diya sen", "individual_budget": 12000},
+    ).status_code == 400
+
+    added_k = client.post(
+        f"/api/groups/{gid}/members",
+        headers=owner_hdr,
+        json={"name": "Kabir Mehta", "individual_budget": 18000, "preferred_transport": "flight"},
+    )
+    assert added_k.status_code == 201
+    kabir_id = [m["id"] for m in added_k.json()["members"] if m["name"] == "Kabir Mehta"][0]
+
+    # Vote validation: non-member & invalid option rejected; non-admin cannot spoof another vote
+    assert client.post(
+        f"/api/groups/{gid}/vote",
+        headers=owner_hdr,
+        json={"member_name": "Ghost", "option_id": "opt_budget_anchor"},
+    ).status_code == 400
+    assert client.post(
+        f"/api/groups/{gid}/vote",
+        headers=owner_hdr,
+        json={"member_name": "Aarav Rao", "option_id": "nonexistent_opt"},
+    ).status_code == 400
+    assert client.post(
+        f"/api/groups/{gid}/vote",
+        headers=member_hdr,
+        json={"member_name": "Aarav Rao", "option_id": "opt_comfort_central"},
+    ).status_code == 403
+
+    # Cast valid votes: Diya votes for Strict Budget, Kabir too; then delete Kabir & confirm orphan vote cleans up
+    assert client.post(
+        f"/api/groups/{gid}/vote",
+        headers=member_hdr,
+        json={"member_name": "Diya Sen", "option_id": "opt_budget_anchor"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/groups/{gid}/vote",
+        headers=owner_hdr,
+        json={"member_name": "Kabir Mehta", "option_id": "opt_comfort_central"},
+    ).status_code == 200
+
+    # Expense validation: reject unknown payer & unknown participant
+    assert client.post(
+        f"/api/groups/{gid}/expenses",
+        headers=owner_hdr,
+        json={"title": "Invalid Payer", "amount": 500, "paid_by_member": "Ghost", "split_type": "shared"},
+    ).status_code == 400
+    assert client.post(
+        f"/api/groups/{gid}/expenses",
+        headers=owner_hdr,
+        json={
+            "title": "Bad Split",
+            "amount": 500,
+            "paid_by_member": "Aarav Rao",
+            "split_type": "shared",
+            "participants": ["Aarav Rao", "Ghost"],
+        },
+    ).status_code == 400
+
+    # Log shared expense of ₹100 (checks <0.50 rupee rounding) & individual expense for Diya Sen
+    e1 = client.post(
+        f"/api/groups/{gid}/expenses",
+        headers=owner_hdr,
+        json={"title": "Station Chai", "amount": 100, "paid_by_member": "Aarav Rao", "split_type": "shared"},
+    )
+    assert e1.status_code == 201
+    e2 = client.post(
+        f"/api/groups/{gid}/expenses",
+        headers=owner_hdr,
+        json={
+            "title": "Boat Ride Ticket for Diya",
+            "amount": 600,
+            "paid_by_member": "Aarav Rao",
+            "split_type": "individual",
+            "participants": ["Diya Sen"],
+        },
+    )
+    assert e2.status_code == 201
+    ledger = e2.json()["budget_ledger"]
+    balances = {b["name"]: b for b in ledger["member_balances"]}
+    # Aarav paid 700, share = 33.33 -> net +666.67; Diya share = 33.33 + 600 = 633.33 -> net -633.33; Kabir share = 33.33 -> net -33.33
+    assert abs(balances["Aarav Rao"]["net_balance"] - 666.67) < 0.05
+    assert abs(balances["Diya Sen"]["net_balance"] - (-633.33)) < 0.05
+    assert len(ledger["settlement_transfers"]) == 2
+    diya_tx = next(t for t in ledger["settlement_transfers"] if t["from"] == "Diya Sen")
+    assert abs(diya_tx["amount"] - 633.33) < 0.05
+
+    # Cannot delete Kabir while shared expense involves him; after deleting expenses, deleting Kabir cleans his orphan vote
+    assert client.delete(f"/api/groups/{gid}/members/{kabir_id}", headers=owner_hdr).status_code == 400
+    for exp in e2.json()["expenses"]:
+        assert client.delete(f"/api/groups/{gid}/expenses/{exp['id']}", headers=owner_hdr).status_code == 200
+    after_del = client.delete(f"/api/groups/{gid}/members/{kabir_id}", headers=owner_hdr)
+    assert after_del.status_code == 200
+    assert "Kabir Mehta" not in after_del.json()["votes"].get("opt_comfort_central", [])
+
+    # Generate trip using winning vote (Diya voted opt_budget_anchor -> budget tier, min budget = 10000) and custom valid date
+    bad_date = client.post(
+        f"/api/groups/{gid}/create-trip",
+        headers=owner_hdr,
+        json={"start_date": "909000-01-01"},
+    )
+    assert bad_date.status_code == 422
+
+    custom_date = _future_date(30)
+    trip_res = client.post(
+        f"/api/groups/{gid}/create-trip",
+        headers=owner_hdr,
+        json={"start_date": custom_date},
+    )
+    assert trip_res.status_code == 201
+    tdata = trip_res.json()
+    assert tdata["selected_option"] == "opt_budget_anchor"
+    assert tdata["trip"]["selected_tier"] == "budget"
+    assert tdata["trip"]["budget_per_person"] == 10000.0
+    assert tdata["trip"]["start_date"] == custom_date
+    assert tdata["group"]["trip_id"] == tdata["trip"]["id"]
