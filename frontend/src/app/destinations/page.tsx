@@ -823,37 +823,48 @@ function DestinationsContent() {
         </div>
       </Card>
 
-      {/* Asymmetrical Editorial Gallery + Detailed Magazine Guide */}
-      <div className="grid lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-7 grid sm:grid-cols-2 gap-5">
+      {/* Full-Width Destination Discovery Gallery */}
+      <section className="space-y-6">
+        <div
+          className={`grid gap-6 items-stretch ${
+            visibleDestinations.length === 1
+              ? "grid-cols-1"
+              : visibleDestinations.length === 2
+              ? "sm:grid-cols-2"
+              : "sm:grid-cols-2 lg:grid-cols-3"
+          }`}
+        >
           {loading && (
-            <div className="col-span-2 py-12 text-center text-sm text-[#75675A]">
+            <div className="col-span-full py-12 text-center text-sm text-[#75675A]">
               Ranking personalized destinations...
             </div>
           )}
           {!loading && visibleDestinations.length === 0 && (
-            <div className="col-span-2 rounded-2xl border border-dashed border-[#E6DDCF] p-10 text-center text-sm text-[#75675A]">
+            <div className="col-span-full rounded-2xl border border-dashed border-[#E6DDCF] p-10 text-center text-sm text-[#75675A]">
               No destinations match those filters. Try resetting Quick Picks or broadening your budget.
             </div>
           )}
 
           {visibleDestinations.map((dest, idx) => {
+            const total = visibleDestinations.length;
             const isSaved = savedIds.includes(dest.id);
             const isSelected = selectedDest?.id === dest.id;
-            const isFeatureSpan = idx === 0 && visibleDestinations.length > 2;
+            const smSpan = total >= 3 && total % 2 === 1 && idx === 0 ? "sm:col-span-2" : "sm:col-span-1";
+            const lgSpan =
+              total >= 3 && ((total % 3 !== 0 && idx === 0) || (total % 3 === 1 && idx === total - 1))
+                ? "lg:col-span-2"
+                : "lg:col-span-1";
             return (
               <Card
                 key={dest.id}
                 onClick={() => setSelectedDest(dest)}
-                className={`overflow-hidden cursor-pointer group ${
-                  isFeatureSpan ? "sm:col-span-2" : ""
-                } ${
+                className={`overflow-hidden cursor-pointer group flex flex-col ${smSpan} ${lgSpan} ${
                   isSelected
                     ? "ring-2 ring-[#A77B55] border-[#A77B55]"
                     : "hover:shadow-[0_12px_32px_rgba(48,37,31,0.08)]"
                 }`}
               >
-                <div className={`${isFeatureSpan ? "h-60" : "h-44"} relative overflow-hidden`}>
+                <div className="h-52 sm:h-56 relative overflow-hidden">
                   <EditorialImage
                     src={getDestinationImage(dest.name, dest.image_url)}
                     alt={dest.name}
@@ -890,16 +901,27 @@ function DestinationsContent() {
                     </span>
                   </div>
                 </div>
-                <CardContent className="p-4 pt-4 space-y-2.5">
+                <CardContent className="p-4 pt-4 space-y-2.5 flex-1 flex flex-col justify-between">
                   <p className="text-xs text-[#30251F] line-clamp-2 leading-relaxed">
                     {dest.recommendation_reason}
                   </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {dest.categories.slice(0, 3).map((c) => (
-                      <Badge key={c} variant="default" className="text-[10px]">
-                        {c}
-                      </Badge>
-                    ))}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap gap-1.5">
+                      {dest.categories.slice(0, 3).map((c) => (
+                        <Badge key={c} variant="default" className="text-[10px]">
+                          {c}
+                        </Badge>
+                      ))}
+                    </div>
+                    {isSelected && (
+                      <a
+                        href="#field-guide"
+                        onClick={(e) => e.stopPropagation()}
+                        className="text-[11px] font-medium text-[#A77B55] hover:text-[#30251F]"
+                      >
+                        Field Guide ↓
+                      </a>
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -907,14 +929,14 @@ function DestinationsContent() {
           })}
         </div>
 
-        {/* Magazine-Style Editorial Breakdown for Selected Destination */}
-        <div className="lg:col-span-5">
-          {selectedDest ? (
-            <Card className="sticky top-20">
-              <CardContent className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+        {/* Full-Width Magazine Field Guide for Selected Destination */}
+        {selectedDest && (
+          <Card id="field-guide">
+            <CardContent className="p-6 sm:p-7 space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E6DDCF] pb-4">
                 <div>
                   <SectionLabel>Curated Local Notes</SectionLabel>
-                  <h3 className="font-editorial text-2xl text-[#30251F] mt-1">
+                  <h3 className="font-editorial text-2xl sm:text-3xl text-[#30251F] mt-1">
                     {selectedDest.name} Field Guide
                   </h3>
                   <p className="text-xs text-[#75675A] flex items-center gap-1.5 mt-1">
@@ -922,25 +944,37 @@ function DestinationsContent() {
                     {selectedDest.latitude.toFixed(2)}°N, {selectedDest.longitude.toFixed(2)}°E ·{" "}
                     {selectedDest.nearest_railway_station}
                   </p>
-                  <p className="text-[11px] text-[#75675A] mt-1">
+                </div>
+                <div className="text-left sm:text-right space-y-1">
+                  <p className="text-xs text-[#75675A]">
                     Est. {travellersCount}-traveller total ({days}D):{" "}
                     <strong className="text-[#30251F]">
                       {formatINR(selectedDest.estimated_trip_budget_inr)}
                     </strong>{" "}
                     ({selectedDest.budget_label})
                   </p>
+                  <Link
+                    href={`/destinations?view=intelligence&highlight=${encodeURIComponent(
+                      selectedDest.name
+                    )}`}
+                    className="inline-block text-xs font-medium text-[#A77B55] hover:text-[#30251F]"
+                  >
+                    Open Full Destination Intelligence →
+                  </Link>
                 </div>
+              </div>
 
+              <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-5 items-start">
                 {/* Local Transportation */}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <h4 className="text-[11px] font-medium uppercase tracking-[0.16em] text-[#75675A] flex items-center gap-1.5">
                     <Bus className="h-3.5 w-3.5 text-[#A77B55]" /> Local Transportation
                   </h4>
-                  <div className="space-y-1.5 text-xs">
+                  <div className="space-y-2 text-xs">
                     {(selectedDest.local_transportation || []).map((lt) => (
                       <div
                         key={lt}
-                        className="p-2.5 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] text-[#30251F]"
+                        className="p-3 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] text-[#30251F]"
                       >
                         • {lt}
                       </div>
@@ -951,92 +985,94 @@ function DestinationsContent() {
                 {/* Attractions & Hidden Gems */}
                 <div className="space-y-2.5">
                   <h4 className="text-[11px] font-medium uppercase tracking-[0.16em] text-[#75675A] flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-[#A77B55]" /> Attractions &amp; Experiences
+                    <Sparkles className="h-3.5 w-3.5 text-[#A77B55]" /> Attractions &amp; Hidden Gems
                   </h4>
-                  {selectedDest.attractions.slice(0, 3).map((a) => (
-                    <div
-                      key={a.name}
-                      className="p-3.5 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] text-xs space-y-1"
-                    >
-                      <div className="flex justify-between font-medium text-[#30251F]">
-                        <span>{a.name}</span>
-                        <span className="text-[#A77B55]">
-                          {a.cost_inr > 0 ? formatINR(a.cost_inr) : "Complimentary"}
-                        </span>
+                  <div className="space-y-2 text-xs">
+                    {selectedDest.attractions.slice(0, 3).map((a) => (
+                      <div
+                        key={a.name}
+                        className="p-3 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] space-y-1"
+                      >
+                        <div className="flex justify-between gap-2 font-medium text-[#30251F]">
+                          <span>{a.name}</span>
+                          <span className="text-[#A77B55] shrink-0">
+                            {a.cost_inr > 0 ? formatINR(a.cost_inr) : "Complimentary"}
+                          </span>
+                        </div>
+                        <p className="text-[#75675A] leading-relaxed">{a.description}</p>
                       </div>
-                      <p className="text-[#75675A] leading-relaxed">{a.description}</p>
-                    </div>
-                  ))}
-                  {selectedDest.hidden_gems.map((g) => (
-                    <div
-                      key={g.name}
-                      className="p-3.5 rounded-xl bg-[#EEF0E6]/70 border border-[#D6DAC9] text-xs space-y-1"
-                    >
-                      <div className="flex items-center justify-between font-medium text-[#30251F]">
-                        <span>{g.name}</span>
-                        <Badge variant="olive" className="text-[10px]">
-                          Hidden Gem
-                        </Badge>
+                    ))}
+                    {selectedDest.hidden_gems.slice(0, 2).map((g) => (
+                      <div
+                        key={g.name}
+                        className="p-3 rounded-xl bg-[#EEF0E6]/70 border border-[#D6DAC9] space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-medium text-[#30251F]">
+                          <span>{g.name}</span>
+                          <Badge variant="olive" className="text-[10px]">
+                            Hidden Gem
+                          </Badge>
+                        </div>
+                        <p className="text-[#454E35] leading-relaxed">{g.description}</p>
                       </div>
-                      <p className="text-[#454E35] leading-relaxed">{g.description}</p>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
 
                 {/* Culinary */}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <h4 className="text-[11px] font-medium uppercase tracking-[0.16em] text-[#75675A] flex items-center gap-1.5">
                     <Utensils className="h-3.5 w-3.5 text-[#A77B55]" /> Recommended Dining
                   </h4>
-                  {selectedDest.restaurants.map((r) => (
-                    <div
-                      key={r.name}
-                      className="flex justify-between items-start text-xs p-3 rounded-xl bg-[#F8F4EA]/70 border border-[#E6DDCF]"
-                    >
-                      <div>
-                        <p className="font-medium text-[#30251F]">{r.name}</p>
-                        <p className="text-[#75675A] mt-0.5">
-                          {r.cuisine} · {r.specialty}
-                        </p>
+                  <div className="space-y-2 text-xs">
+                    {selectedDest.restaurants.map((r) => (
+                      <div
+                        key={r.name}
+                        className="flex justify-between items-start gap-2 p-3 rounded-xl bg-[#F8F4EA]/70 border border-[#E6DDCF]"
+                      >
+                        <div>
+                          <p className="font-medium text-[#30251F]">{r.name}</p>
+                          <p className="text-[#75675A] mt-0.5">
+                            {r.cuisine} · {r.specialty}
+                          </p>
+                        </div>
+                        <span className="font-medium text-[#30251F] shrink-0">
+                          ~{formatINR(r.avg_cost_inr)}
+                        </span>
                       </div>
-                      <span className="font-medium text-[#30251F] shrink-0">
-                        ~{formatINR(r.avg_cost_inr)}
-                      </span>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
 
                 {/* Curated Stays */}
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <h4 className="text-[11px] font-medium uppercase tracking-[0.16em] text-[#75675A]">
                     Estimated Stays
                   </h4>
-                  {selectedDest.accommodation_suggestions.map((s) => (
-                    <div
-                      key={s.name}
-                      className="flex items-center justify-between text-xs p-3 rounded-xl border border-[#E6DDCF] bg-[#FFFCF5]"
-                    >
-                      <div>
-                        <p className="font-medium text-[#30251F]">{s.name}</p>
-                        <p className="text-[#75675A] mt-0.5 capitalize">
-                          {s.tier} · {s.distance_to_attractions_km} km from centre
-                        </p>
+                  <div className="space-y-2 text-xs">
+                    {selectedDest.accommodation_suggestions.map((s) => (
+                      <div
+                        key={s.name}
+                        className="flex items-center justify-between gap-2 p-3 rounded-xl border border-[#E6DDCF] bg-[#FFFCF5]"
+                      >
+                        <div>
+                          <p className="font-medium text-[#30251F]">{s.name}</p>
+                          <p className="text-[#75675A] mt-0.5 capitalize">
+                            {s.tier} · {s.distance_to_attractions_km} km from centre
+                          </p>
+                        </div>
+                        <span className="font-medium text-[#A77B55] shrink-0">
+                          ~{formatINR(s.price_per_night)}/nt
+                        </span>
                       </div>
-                      <span className="font-medium text-[#A77B55]">
-                        ~{formatINR(s.price_per_night)}/nt
-                      </span>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </CardContent>
-            </Card>
-          ) : (
-            <Card className="p-8 text-center text-sm text-[#75675A]">
-              Select any destination to read its full field dossier.
-            </Card>
-          )}
-        </div>
-      </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+      </section>
         </>
       )}
     </div>

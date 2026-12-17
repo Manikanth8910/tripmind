@@ -304,7 +304,6 @@ export function MultiDestinationBuilder({
   };
 
   const removeStop = (id: string) => {
-    if (stops.length <= 1) return;
     onStopsChange(stops.filter((s) => s.id !== id));
   };
 
@@ -648,9 +647,17 @@ export function MultiDestinationBuilder({
         <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] text-xs text-[#75675A]">
           <MapPin className="h-3.5 w-3.5 text-[#777A60]" />
           <span>
-            Starting Point: <strong className="text-[#30251F]">{origin || "Hyderabad"}</strong>
+            Starting Point:{" "}
+            <strong className="text-[#30251F]">{origin || "Select Origin"}</strong>
           </span>
         </div>
+
+        {stops.length === 0 && (
+          <div className="rounded-2xl border border-dashed border-[#D5C5AA] bg-[#F8F4EA]/60 p-6 text-center text-xs text-[#75675A]">
+            No stops added yet. Search a destination above or pick from the catalog chips to start
+            your multi-destination circuit.
+          </div>
+        )}
 
         {stops.map((stop, idx) => {
           const stopMeta = preview?.stops?.[idx];
@@ -794,9 +801,8 @@ export function MultiDestinationBuilder({
                       </button>
                       <button
                         type="button"
-                        disabled={stops.length <= 1}
                         onClick={() => removeStop(stop.id)}
-                        className="p-1.5 rounded-lg border border-[#E6DDCF] text-[#75675A] hover:text-[#8F4133] disabled:opacity-35 cursor-pointer"
+                        className="p-1.5 rounded-lg border border-[#E6DDCF] text-[#75675A] hover:text-[#8F4133] cursor-pointer"
                         title="Remove destination"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

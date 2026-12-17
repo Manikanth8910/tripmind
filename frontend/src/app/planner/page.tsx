@@ -370,11 +370,7 @@ function PlannerContent() {
   const [origin, setOrigin] = useState("Hyderabad");
   const [destination, setDestination] = useState("");
   const [tripMode, setTripMode] = useState<"single" | "multi">("single");
-  const [multiStops, setMultiStops] = useState<PlannerStopDraft[]>([
-    { id: "init-gokarna", destination: "Gokarna", days: 2 },
-    { id: "init-murudeshwar", destination: "Murudeshwar", days: 1 },
-    { id: "init-dandeli", destination: "Dandeli", days: 2 },
-  ]);
+  const [multiStops, setMultiStops] = useState<PlannerStopDraft[]>([]);
   const [returnToOrigin, setReturnToOrigin] = useState(true);
   const [routePreview, setRoutePreview] = useState<RoutePreviewResponse | null>(null);
   const [startDate, setStartDate] = useState("");
@@ -391,12 +387,12 @@ function PlannerContent() {
       ? Boolean(startDate)
       : Boolean(startDate && returnDate && singleDays >= 1);
   const activePrimaryDestination =
-    tripMode === "multi" && multiStops.length >= 1
-      ? multiStops[0].destination.trim() || destination
+    tripMode === "multi"
+      ? multiStops[0]?.destination.trim() || ""
       : destination;
   const activeRouteLabel =
-    tripMode === "multi" && multiStops.length >= 2
-      ? multiStops.map((s) => s.destination.trim()).join(" → ")
+    tripMode === "multi"
+      ? multiStops.map((s) => s.destination.trim()).filter(Boolean).join(" → ")
       : destination;
   const adults = Math.min(9, Math.max(1, parseInt(adultsInput, 10) || 1));
   const children = Math.min(8, Math.max(0, parseInt(childrenInput, 10) || 0));
@@ -1335,7 +1331,7 @@ function PlannerContent() {
                           : "text-[#75675A] hover:text-[#30251F]"
                       }`}
                     >
-                      Multi-Destination ({multiStops.length} Stops)
+                      Multi-Destination{multiStops.length > 0 ? ` (${multiStops.length} Stops)` : ""}
                     </button>
                   </div>
                 </div>
@@ -1357,21 +1353,22 @@ function PlannerContent() {
                           <button
                             type="button"
                             onClick={() => {
-                              const firstDest = destination.trim() || "Gokarna";
-                              setMultiStops([
-                                {
-                                  id: `s1-${Date.now()}`,
-                                  destination: firstDest,
-                                  days: Math.max(1, Math.min(4, Math.floor(singleDays / 2) || 2)),
-                                  stay_preference: stayPref,
-                                },
-                                {
-                                  id: `s2-${Date.now()}`,
-                                  destination: firstDest.toLowerCase() === "gokarna" ? "Murudeshwar" : "Dandeli",
-                                  days: 2,
-                                  stay_preference: stayPref,
-                                },
-                              ]);
+                              const firstDest = destination.trim();
+                              if (firstDest.length >= 2) {
+                                setMultiStops([
+                                  {
+                                    id: `s1-${Date.now()}`,
+                                    destination: firstDest,
+                                    days:
+                                      singleDays > 0
+                                        ? Math.max(1, Math.min(4, Math.floor(singleDays / 2) || 2))
+                                        : 2,
+                                    stay_preference: stayPref,
+                                  },
+                                ]);
+                              } else {
+                                setMultiStops([]);
+                              }
                               setTripMode("multi");
                             }}
                             className="text-[11px] font-medium text-[#A77B55] hover:text-[#30251F] cursor-pointer"

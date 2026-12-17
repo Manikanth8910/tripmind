@@ -34,7 +34,6 @@ import {
   formatScheduleRange,
   formatServiceCode,
   formatStopsOrTransfers,
-  getTodayIsoDate,
   validateIsoDate,
 } from "@/lib/utils";
 
@@ -153,9 +152,9 @@ export default function BusesPage() {
   const router = useRouter();
   const [systems, setSystems] = useState<BusSystem[]>([]);
   const [selectedSystem, setSelectedSystem] = useState("auto");
-  const [source, setSource] = useState("Bengaluru");
-  const [destination, setDestination] = useState("Mysore");
-  const [travelDate, setTravelDate] = useState(() => getTodayIsoDate());
+  const [source, setSource] = useState("");
+  const [destination, setDestination] = useState("");
+  const [travelDate, setTravelDate] = useState("");
   const [depTimeInput, setDepTimeInput] = useState("");
   const [travellers, setTravellers] = useState(2);
   const [maxBudget, setMaxBudget] = useState("");
@@ -378,6 +377,7 @@ export default function BusesPage() {
                 <Input
                   value={source}
                   onChange={(e) => setSource(e.target.value)}
+                  placeholder="e.g. Bengaluru, Hyderabad"
                   className="h-11"
                   required
                 />
@@ -389,6 +389,7 @@ export default function BusesPage() {
                 <Input
                   value={destination}
                   onChange={(e) => setDestination(e.target.value)}
+                  placeholder="e.g. Mysore, Coorg, Ooty"
                   className="h-11"
                   required
                 />

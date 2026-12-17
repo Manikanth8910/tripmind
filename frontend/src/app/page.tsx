@@ -43,13 +43,13 @@ export default function LandingPage() {
 
   // Hero Quick Planner Bar state
   const [heroTier, setHeroTier] = useState<"balanced" | "comfort" | "budget">("balanced");
-  const [heroOrigin, setHeroOrigin] = useState("Hyderabad");
-  const [heroDestination, setHeroDestination] = useState("Ooty");
-  const [heroDate, setHeroDate] = useState("2027-01-15");
+  const [heroOrigin, setHeroOrigin] = useState("");
+  const [heroDestination, setHeroDestination] = useState("");
+  const [heroDate, setHeroDate] = useState("");
   const [heroTravellers, setHeroTravellers] = useState(2);
 
   // Dark Sanctuary quick launch state
-  const [quickDest, setQuickDest] = useState("Udaipur");
+  const [quickDest, setQuickDest] = useState("");
   const [quickDays, setQuickDays] = useState(4);
   const [quickPace, setQuickPace] = useState("moderate");
 
@@ -70,15 +70,13 @@ export default function LandingPage() {
 
   const handleHeroSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    const safeOrigin = heroOrigin.trim() || "Hyderabad";
-    const safeDest = heroDestination.trim() || "Ooty";
     const params = new URLSearchParams({
-      origin: safeOrigin,
-      destination: safeDest,
       travellers: String(Math.max(1, heroTravellers)),
       tier: heroTier,
     });
-    if (!validateIsoDate(heroDate)) {
+    if (heroOrigin.trim()) params.set("origin", heroOrigin.trim());
+    if (heroDestination.trim()) params.set("destination", heroDestination.trim());
+    if (heroDate && !validateIsoDate(heroDate)) {
       params.set("date", heroDate);
     }
     router.push(`/planner?${params.toString()}`);
@@ -87,10 +85,10 @@ export default function LandingPage() {
   const handleSanctuaryLaunch = (e: React.FormEvent) => {
     e.preventDefault();
     const params = new URLSearchParams({
-      destination: quickDest,
       days: String(quickDays),
       pace: quickPace,
     });
+    if (quickDest) params.set("destination", quickDest);
     router.push(`/planner?${params.toString()}`);
   };
 
@@ -586,6 +584,7 @@ export default function LandingPage() {
                     onChange={(e) => setQuickDest(e.target.value)}
                     className="w-full rounded-xl border border-[#E6DDCF] bg-[#F8F4EA] px-3 py-2 text-sm text-[#30251F]"
                   >
+                    <option value="">Select destination...</option>
                     {["Ooty", "Udaipur", "Jaipur", "Munnar", "Goa", "Manali", "Hampi", "Pondicherry"].map(
                       (d) => (
                         <option key={d} value={d}>

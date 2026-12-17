@@ -144,7 +144,7 @@ function GroupTravelContent() {
   );
   const [origin, setOrigin] = useState(searchParams.get("origin") || "Hyderabad");
   const [destination, setDestination] = useState(
-    searchParams.get("destination") || "Ooty"
+    searchParams.get("destination") || ""
   );
   const [days, setDays] = useState(
     Math.max(1, Number(searchParams.get("days") || "5") || 5)
@@ -621,11 +621,19 @@ function GroupTravelContent() {
             </div>
             <div>
               <label className="block text-xs font-medium text-[#75675A] mb-1">Origin</label>
-              <Input value={origin} onChange={(e) => setOrigin(e.target.value)} />
+              <Input
+                value={origin}
+                onChange={(e) => setOrigin(e.target.value)}
+                placeholder="e.g. Hyderabad"
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-[#75675A] mb-1">Destination</label>
-              <Input value={destination} onChange={(e) => setDestination(e.target.value)} />
+              <Input
+                value={destination}
+                onChange={(e) => setDestination(e.target.value)}
+                placeholder="e.g. Ooty, Goa, Araku"
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-[#75675A] mb-1">Days</label>

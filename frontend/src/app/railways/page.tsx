@@ -88,9 +88,9 @@ interface RailJourney {
 
 export default function RailwaysPage() {
   const router = useRouter();
-  const [source, setSource] = useState("Hyderabad");
-  const [destination, setDestination] = useState("Mysore");
-  const [travelDate, setTravelDate] = useState("2027-01-15");
+  const [source, setSource] = useState("");
+  const [destination, setDestination] = useState("");
+  const [travelDate, setTravelDate] = useState("");
   const [travellers, setTravellers] = useState(2);
   const [preferredClass, setPreferredClass] = useState("3A");
   const [maxBudget, setMaxBudget] = useState<string>("");
@@ -253,6 +253,7 @@ export default function RailwaysPage() {
                 <Input
                   value={source}
                   onChange={(e) => setSource(e.target.value)}
+                  placeholder="e.g. Hyderabad, Bengaluru"
                   className="h-11"
                   required
                 />
@@ -264,6 +265,7 @@ export default function RailwaysPage() {
                 <Input
                   value={destination}
                   onChange={(e) => setDestination(e.target.value)}
+                  placeholder="e.g. Mysore, Ooty, Chennai"
                   className="h-11"
                   required
                 />
