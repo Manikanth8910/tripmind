@@ -1005,6 +1005,42 @@ function PlannerContent() {
     }
   };
 
+  const renderNearbySpotsExplorer = () => (
+    <NearbySpotsCostExplorer
+      origin={origin}
+      destination={destination}
+      travellersCount={totalTravellers}
+      days={singleDays > 0 ? singleDays : 3}
+      accommodationPreference={stayPref}
+      interests={interests}
+      baseTransportCost={
+        selectedOption?.total_fare ??
+        discoveryResult?.recommendations?.best_overall?.option?.total_fare ??
+        null
+      }
+      baseTripCost={
+        selectedOption?.total_fare ||
+        selectedStay?.total_estimated_stay_cost ||
+        discoveryResult?.recommendations?.best_overall?.option?.total_fare
+          ? (selectedOption?.total_fare ||
+              discoveryResult?.recommendations?.best_overall?.option?.total_fare ||
+              0) + (selectedStay?.total_estimated_stay_cost || 0)
+          : null
+      }
+      budgetCap={totalBudgetCap}
+      selectedSpots={includedSpots}
+      onToggleSpot={toggleIncludedSpot}
+      onAddHubToCircuit={handleAddHubFromExplorer}
+      baselineLabel={
+        selectedOption
+          ? "Selected Transport + Stay"
+          : discoveryResult?.recommendations?.best_overall?.option
+          ? "Best Overall Corridor Baseline"
+          : "Estimated Base Trip"
+      }
+    />
+  );
+
   return (
     <div className="space-y-8">
       {/* Mode Switcher: Journey Composer | What-If Scenario Lab */}
@@ -1445,29 +1481,6 @@ function PlannerContent() {
                         )}
                       </p>
                     </div>
-
-                    <NearbySpotsCostExplorer
-                      origin={origin}
-                      destination={destination}
-                      travellersCount={totalTravellers}
-                      days={singleDays > 0 ? singleDays : 3}
-                      accommodationPreference={stayPref}
-                      interests={interests}
-                      baseTransportCost={selectedOption?.total_fare ?? null}
-                      baseTripCost={
-                        selectedOption?.total_fare || selectedStay?.total_estimated_stay_cost
-                          ? (selectedOption?.total_fare || 0) +
-                            (selectedStay?.total_estimated_stay_cost || 0)
-                          : null
-                      }
-                      budgetCap={totalBudgetCap}
-                      selectedSpots={includedSpots}
-                      onToggleSpot={toggleIncludedSpot}
-                      onAddHubToCircuit={handleAddHubFromExplorer}
-                      baselineLabel={
-                        selectedOption ? "Selected Route + Stay Baseline" : "Estimated Base Trip"
-                      }
-                    />
                   </>
                 ) : (
                   <div className="space-y-5">
@@ -2165,6 +2178,8 @@ function PlannerContent() {
           </Card>
         </div>
       </form>
+
+      {step === 1 && tripMode === "single" && renderNearbySpotsExplorer()}
 
       {error && <StatusNotice type="error" message={error} />}
       {toast && <StatusNotice type="success" message={toast} />}
@@ -2930,37 +2945,7 @@ function PlannerContent() {
             </Card>
           )}
 
-          {tripMode === "single" && (
-            <NearbySpotsCostExplorer
-              origin={origin}
-              destination={destination}
-              travellersCount={totalTravellers}
-              days={singleDays > 0 ? singleDays : 3}
-              accommodationPreference={stayPref}
-              interests={interests}
-              baseTransportCost={
-                selectedOption?.total_fare ??
-                discoveryResult.recommendations?.best_overall?.option?.total_fare ??
-                null
-              }
-              baseTripCost={
-                selectedOption?.total_fare || selectedStay?.total_estimated_stay_cost
-                  ? (selectedOption?.total_fare ||
-                      discoveryResult.recommendations?.best_overall?.option?.total_fare ||
-                      0) + (selectedStay?.total_estimated_stay_cost || 0)
-                  : null
-              }
-              budgetCap={totalBudgetCap}
-              selectedSpots={includedSpots}
-              onToggleSpot={toggleIncludedSpot}
-              onAddHubToCircuit={handleAddHubFromExplorer}
-              baselineLabel={
-                selectedOption
-                  ? "Selected Transport + Stay"
-                  : "Best Overall Corridor Baseline"
-              }
-            />
-          )}
+          {step !== 1 && tripMode === "single" && renderNearbySpotsExplorer()}
         </div>
       )}
 

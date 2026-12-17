@@ -15,7 +15,6 @@ import {
   Radio,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
-import { NearbySpotsCostExplorer } from "@/components/NearbySpotsCostExplorer";
 import {
   Badge,
   Button,
@@ -174,7 +173,6 @@ export default function BusesPage() {
   const [journeys, setJourneys] = useState<BusJourney[]>([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [selectedBusOption, setSelectedBusOption] = useState<BusJourney | null>(null);
-  const [includedSpots, setIncludedSpots] = useState<string[]>([]);
   const [showLiveFleet, setShowLiveFleet] = useState(false);
 
   const [searchMeta, setSearchMeta] = useState<{
@@ -195,14 +193,6 @@ export default function BusesPage() {
       .then((res) => setSystems(res.systems || []))
       .catch(() => {});
   }, []);
-
-  const toggleIncludedSpot = (spotName: string) => {
-    setIncludedSpots((prev) =>
-      prev.some((s) => s.toLowerCase() === spotName.toLowerCase())
-        ? prev.filter((s) => s.toLowerCase() !== spotName.toLowerCase())
-        : [...prev, spotName]
-    );
-  };
 
   const runBusSearch = async (
     override?: {
@@ -873,38 +863,6 @@ export default function BusesPage() {
             </CardContent>
           </Card>
         )}
-
-        {/* Nearby Tourist Spots & Dynamic Route Expense Calculator */}
-        <NearbySpotsCostExplorer
-          origin={source}
-          destination={destination}
-          travellersCount={travellers}
-          days={3}
-          baseTransportCost={selectedBusOption?.total_fare ?? journeys[0]?.total_fare ?? null}
-          baseTripCost={selectedBusOption?.total_fare ?? journeys[0]?.total_fare ?? null}
-          budgetCap={maxBudget ? Number(maxBudget) : null}
-          selectedSpots={includedSpots}
-          onToggleSpot={toggleIncludedSpot}
-          baselineLabel={
-            selectedBusOption
-              ? `Selected Bus (${selectedBusOption.bus_number})`
-              : journeys[0]
-              ? `Top RTC Bus (${journeys[0].bus_number})`
-              : "Estimated Bus Fare"
-          }
-          onOpenFullPlannerWithSelection={(spotNames, hubNames) => {
-            const safeDate = travelDate && !validateIsoDate(travelDate) ? travelDate : getTodayIsoDate();
-            const q = new URLSearchParams({
-              origin: source,
-              destination,
-              date: safeDate,
-              travellers: String(travellers),
-            });
-            if (spotNames.length > 0) q.set("spots", spotNames.join(","));
-            if (hubNames.length > 0) q.set("hub", hubNames[0]);
-            router.push(`/planner?${q.toString()}`);
-          }}
-        />
       </div>
     </AppShell>
   );

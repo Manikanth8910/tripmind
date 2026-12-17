@@ -13,7 +13,6 @@ import {
   Train,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
-import { NearbySpotsCostExplorer } from "@/components/NearbySpotsCostExplorer";
 import {
   Badge,
   Button,
@@ -33,7 +32,6 @@ import {
   formatScheduleRange,
   formatServiceCode,
   formatStopsOrTransfers,
-  getTodayIsoDate,
   validateIsoDate,
 } from "@/lib/utils";
 
@@ -117,16 +115,7 @@ export default function RailwaysPage() {
   } | null>(null);
   const [journeys, setJourneys] = useState<RailJourney[]>([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
-  const [includedSpots, setIncludedSpots] = useState<string[]>([]);
   const [selectedRailOption, setSelectedRailOption] = useState<RailJourney | null>(null);
-
-  const toggleIncludedSpot = (spotName: string) => {
-    setIncludedSpots((prev) =>
-      prev.some((s) => s.toLowerCase() === spotName.toLowerCase())
-        ? prev.filter((s) => s.toLowerCase() !== spotName.toLowerCase())
-        : [...prev, spotName]
-    );
-  };
 
   const handleSearch = async (e?: React.FormEvent, overrideSort?: string) => {
     if (e) e.preventDefault();
@@ -664,38 +653,6 @@ export default function RailwaysPage() {
             </CardContent>
           </Card>
         )}
-
-        {/* Nearby Tourist Spots & Dynamic Route Expense Calculator */}
-        <NearbySpotsCostExplorer
-          origin={source}
-          destination={destination}
-          travellersCount={travellers}
-          days={3}
-          baseTransportCost={selectedRailOption?.total_fare ?? journeys[0]?.total_fare ?? null}
-          baseTripCost={selectedRailOption?.total_fare ?? journeys[0]?.total_fare ?? null}
-          budgetCap={maxBudget ? Number(maxBudget) : null}
-          selectedSpots={includedSpots}
-          onToggleSpot={toggleIncludedSpot}
-          baselineLabel={
-            selectedRailOption
-              ? `Selected Train (${selectedRailOption.train_number})`
-              : journeys[0]
-              ? `Top Corridor Rail (${journeys[0].train_number})`
-              : "Estimated Route Fare"
-          }
-          onOpenFullPlannerWithSelection={(spotNames, hubNames) => {
-            const safeDate = !validateIsoDate(travelDate) ? travelDate : getTodayIsoDate();
-            const q = new URLSearchParams({
-              origin: source,
-              destination,
-              date: safeDate,
-              travellers: String(travellers),
-            });
-            if (spotNames.length > 0) q.set("spots", spotNames.join(","));
-            if (hubNames.length > 0) q.set("hub", hubNames[0]);
-            router.push(`/planner?${q.toString()}`);
-          }}
-        />
       </div>
     </AppShell>
   );
