@@ -462,8 +462,9 @@ export function validateDateRange(
 
 const PROVIDER_SOURCE_LABELS: Record<string, string> = {
   demo_bus_corridors: "Published Bus Corridor",
-  reclaim_city_gtfs: "Reclaim City GTFS",
-  reclaim_city_gps: "Reclaim City Live GPS",
+  reclaim_city_transit: "Live State RTC / GTFS",
+  reclaim_city_gtfs: "Published GTFS Transit",
+  reclaim_city_gps: "Live Transit GPS",
   authorized_bus_api: "Live Bus Feed",
   simulated_irctc_demo: "Published Rail Schedule",
   railradar_api: "RailRadar Live",

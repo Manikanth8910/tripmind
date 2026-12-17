@@ -143,9 +143,9 @@ export const PRIMARY_NAV_CATEGORIES: PrimaryCategory[] = [
         id: "bus-intelligence",
         label: "Bus Intelligence",
         href: "/buses",
-        description: "State RTC & city bus schedules, live GPS fleets & traffic alerts via Reclaim City",
+        description: "State RTC & city bus schedules, live GPS fleets & traffic alerts.",
         matchPath: "/buses",
-        keywords: ["bus", "ksrtc", "tnstc", "apsrtc", "tgsrtc", "bmtc", "mtc", "reclaim"],
+        keywords: ["bus", "ksrtc", "tnstc", "apsrtc", "tgsrtc", "bmtc", "mtc", "rtc", "coach"],
       },
       {
         id: "rescue-centre",

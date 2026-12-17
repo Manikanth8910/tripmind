@@ -881,7 +881,7 @@ def _resolve_system_candidates(
     if src_matches and dst_matches and not shared:
         cross_note = (
             f"Cross-state bus route detected ({source} [{src_matches[0].upper()}] → "
-            f"{destination} [{dst_matches[0].upper()}]): Reclaim City routes within a single State RTC network at a time. "
+            f"{destination} [{dst_matches[0].upper()}]): State RTC networks route within one operator region at a time. "
             f"Querying {dst_matches[0].upper()} first; pick a State RTC hub-to-hub corridor for direct buses."
         )
     if not candidates:
@@ -1026,9 +1026,9 @@ def _search_reclaim_buses(
                         err_msg = f"HTTP {r.status_code}"
                     provider_error = str(err_msg or f"HTTP {r.status_code}")
     except httpx.TimeoutException:
-        provider_error = "Reclaim City transit API timed out; please retry in a moment."
+        provider_error = "Live transit feed timed out; please retry in a moment."
     except Exception as exc:
-        provider_error = f"Reclaim City transit lookup failed ({exc})."
+        provider_error = f"Live transit lookup failed ({exc})."
 
     sys_info = sys_meta_by_id.get(chosen_sys_id) or {"id": chosen_sys_id, "name": chosen_sys_id.upper(), "kind": "state"}
     sys_name = str(sys_info.get("name") or chosen_sys_id.upper())
@@ -1109,9 +1109,9 @@ def _search_reclaim_buses(
             arr_display = arrive
 
         avail_str = (
-            "GTFS timetable + Live GPS network via Reclaim City (Est. fare · no seat booking)"
+            "GTFS timetable + Live GPS network (Est. fare · no seat booking)"
             if has_live_gps
-            else "GTFS timetable verified via Reclaim City (Est. fare · no live seat quota)"
+            else "GTFS timetable verified (Est. fare · no live seat quota)"
         )
 
         options.append(
@@ -1203,12 +1203,12 @@ def _search_reclaim_buses(
         notice = provider_error
     elif filtered:
         notice = (
-            f"Live GTFS bus schedules fetched from Reclaim City ({sys_name}). "
+            f"Live GTFS bus schedules loaded ({sys_name}). "
             f"{'Live GPS telemetry active on this network; fares are transparent estimates.' if has_live_gps else 'Fares are transparent RTC distance estimates.'}"
         )
     else:
         notice = (
-            f"Reclaim City queried {sys_name} for {norm_src} → {norm_dst} and returned no matching route under current filters. "
+            f"Queried {sys_name} for {norm_src} → {norm_dst} and returned no matching route under current filters. "
             "Try picking the exact State RTC network or hub cities (e.g. Bengaluru → Mysuru on KSRTC, Coimbatore → Ooty on TNSTC)."
         )
 

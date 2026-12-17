@@ -325,19 +325,19 @@ export default function BusesPage() {
   return (
     <AppShell
       title="Bus Intelligence"
-      subtitle="Indian State RTC & city bus schedules, frequency headways, live GPS buses & service alerts via Reclaim City"
+      subtitle="Indian State RTC & city bus schedules, frequency headways, live GPS buses & service alerts"
     >
       <div className="space-y-6">
         <StatusNotice
           type={searchMeta?.is_live !== false ? "success" : "warning"}
           title={
             searchMeta?.system_name
-              ? `Live Reclaim City Transit (${searchMeta.system_name})`
-              : "Live State RTC & City Bus Intelligence (Reclaim City Open API)"
+              ? `Live Transit Network (${searchMeta.system_name})`
+              : "Live State RTC & City Bus Intelligence"
           }
           message={
             notice ||
-            `Connected to api.reclaim.city across ${systems.length || 73} State RTC & city transit networks. Search intercity hubs (e.g. Bengaluru → Mysuru, Coimbatore → Ooty, Vijayawada → Visakhapatnam) or urban stops; live seat counts are not published by GTFS.`
+            `Connected across ${systems.length || 73} State RTC & city transit networks. Search intercity hubs or urban bus stops; live seat counts are not published by GTFS.`
           }
         />
 
