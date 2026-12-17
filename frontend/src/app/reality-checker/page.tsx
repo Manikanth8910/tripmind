@@ -24,7 +24,7 @@ import {
   StatusNotice,
 } from "@/components/ui/primitives";
 import { apiRequest } from "@/lib/api";
-import { formatINR } from "@/lib/utils";
+import { dedupeTripsForSelector, formatINR, formatTripOptionLabel } from "@/lib/utils";
 
 interface TripItem {
   id: number;
@@ -72,10 +72,11 @@ function RealityCheckerContent() {
   useEffect(() => {
     apiRequest<{ trips: TripItem[] }>("/api/trips")
       .then((res) => {
-        setTrips(res.trips);
         const paramId = searchParams.get("tripId");
+        const unique = dedupeTripsForSelector(res.trips || [], paramId, "exact");
+        setTrips(unique);
         if (paramId) setSelectedId(paramId);
-        else if (res.trips.length > 0) setSelectedId(String(res.trips[0].id));
+        else if (unique.length > 0) setSelectedId(String(unique[0].id));
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load trips."));
 
@@ -160,7 +161,7 @@ function RealityCheckerContent() {
             ) : (
               trips.map((t) => (
                 <option key={t.id} value={String(t.id)}>
-                  {t.title} ({t.origin} → {t.destination})
+                  {formatTripOptionLabel(t)}
                 </option>
               ))
             )}

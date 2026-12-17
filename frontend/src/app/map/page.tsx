@@ -15,7 +15,12 @@ import {
   StatusNotice,
 } from "@/components/ui/primitives";
 import { apiRequest, getToken } from "@/lib/api";
-import { formatINR } from "@/lib/utils";
+import {
+  dedupeTripsForSelector,
+  formatINR,
+  formatTripOptionLabel,
+  normalizePlaceLabel,
+} from "@/lib/utils";
 
 interface TripOption {
   id: number;
@@ -23,6 +28,10 @@ interface TripOption {
   origin: string;
   destination: string;
   days: number;
+  start_date?: string;
+  status?: string;
+  travellers_count?: number;
+  total_budget?: number;
 }
 
 interface RouteLeg {
@@ -78,6 +87,7 @@ interface MapIntelligenceResponse {
     lat?: number;
     lon?: number;
     avg_cost_inr: number;
+    already_scheduled?: boolean;
     distance_from_stay_km: number | null;
   }>;
   route_plan: {
@@ -86,6 +96,21 @@ interface MapIntelligenceResponse {
     total_travel_mins: number;
     legs: RouteLeg[];
   };
+}
+
+function normalizeMapPlaceStem(label: string): string {
+  return label
+    .toLowerCase()
+    .replace(
+      /^(?:stay:|arrival & check-in:|nearby:|dining:|lunch:|dinner:|breakfast at|farewell brunch at|brunch:|railway station:|airport:)\s*/i,
+      ""
+    )
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function isNearSameSpot(aLat: number, aLon: number, bLat: number, bLon: number): boolean {
+  return Math.abs(aLat - bLat) < 0.00055 && Math.abs(aLon - bLon) < 0.00055;
 }
 
 function MapContent() {
@@ -113,11 +138,12 @@ function MapContent() {
     if (!getToken()) return;
     apiRequest<{ trips: TripOption[] }>("/api/trips")
       .then((res) => {
-        setTrips(res.trips);
         const paramId = searchParams.get("tripId");
+        const uniqueTrips = dedupeTripsForSelector(res.trips || [], paramId, "route");
+        setTrips(uniqueTrips);
         const chosen = paramId
-          ? res.trips.find((t) => String(t.id) === paramId) || res.trips[0]
-          : res.trips[0];
+          ? uniqueTrips.find((t) => String(t.id) === paramId) || uniqueTrips[0]
+          : uniqueTrips[0];
         if (chosen) {
           setSelectedTripId(String(chosen.id));
           setSelectedTripObj(chosen);
@@ -148,38 +174,99 @@ function MapContent() {
     }
 
     const out: MapPinPoint[] = [];
-    if (showGateways) out.push(...intel.gateways);
-    if (intel.accommodation) out.push(intel.accommodation);
-    out.push(...intel.itinerary_pins);
+    const seenIds = new Set<string>();
+    const seenStems = new Set<string>();
+    const pushUniquePin = (pin: MapPinPoint, skipIfNearSameCategory = false) => {
+      if (seenIds.has(pin.id)) return;
+      const stem = normalizeMapPlaceStem(pin.label);
+      if (stem && seenStems.has(stem) && pin.category !== "transit") return;
+      if (
+        skipIfNearSameCategory &&
+        out.some((existing) => isNearSameSpot(existing.lat, existing.lon, pin.lat, pin.lon))
+      ) {
+        return;
+      }
+      seenIds.add(pin.id);
+      if (stem) seenStems.add(stem);
+      out.push(pin);
+    };
+
+    if (showGateways) {
+      for (const gw of intel.gateways) {
+        pushUniquePin(gw);
+      }
+    }
+    if (intel.accommodation) {
+      pushUniquePin(intel.accommodation);
+    }
+    for (const p of intel.itinerary_pins) {
+      // Avoid duplicate stay marker right on top of the Stay base pin
+      if (
+        p.category.toLowerCase() === "checkin" &&
+        intel.accommodation &&
+        isNearSameSpot(p.lat, p.lon, intel.accommodation.lat, intel.accommodation.lon)
+      ) {
+        continue;
+      }
+      pushUniquePin(p);
+    }
 
     if (showNearbyAttractions) {
       for (const a of intel.nearby_attractions) {
         if (!a.already_scheduled && a.lat && a.lon) {
-          out.push({
-            id: `near-${a.name}`,
-            label: `Nearby: ${a.name}`,
-            category: a.category || "attraction",
-            lat: a.lat,
-            lon: a.lon,
-          });
+          pushUniquePin(
+            {
+              id: `near-${normalizeMapPlaceStem(a.name)}`,
+              label: `Nearby: ${a.name}`,
+              category: a.category || "attraction",
+              lat: a.lat,
+              lon: a.lon,
+            },
+            true
+          );
         }
       }
     }
     if (showNearbyRestaurants) {
       for (const r of intel.nearby_restaurants) {
-        if (r.lat && r.lon) {
-          out.push({
-            id: `rest-${r.name}`,
-            label: `Dining: ${r.name}`,
-            category: "food",
-            lat: r.lat,
-            lon: r.lon,
-          });
+        if (!r.already_scheduled && r.lat && r.lon) {
+          pushUniquePin(
+            {
+              id: `rest-${normalizeMapPlaceStem(r.name)}`,
+              label: `Dining: ${r.name}`,
+              category: "food",
+              lat: r.lat,
+              lon: r.lon,
+            },
+            true
+          );
         }
       }
     }
     return out;
   }, [intel, showGateways, showNearbyAttractions, showNearbyRestaurants]);
+
+  const uniqueNearbyAttractions = useMemo(() => {
+    if (!intel) return [];
+    const seen = new Set<string>();
+    return intel.nearby_attractions.filter((a) => {
+      const stem = normalizeMapPlaceStem(a.name);
+      if (!stem || seen.has(stem)) return false;
+      seen.add(stem);
+      return true;
+    });
+  }, [intel]);
+
+  const uniqueNearbyRestaurants = useMemo(() => {
+    if (!intel) return [];
+    const seen = new Set<string>();
+    return intel.nearby_restaurants.filter((r) => {
+      const stem = normalizeMapPlaceStem(r.name);
+      if (!stem || seen.has(stem)) return false;
+      seen.add(stem);
+      return true;
+    });
+  }, [intel]);
 
   return (
     <div className="space-y-6">
@@ -203,7 +290,7 @@ function MapContent() {
               ) : (
                 trips.map((t) => (
                   <option key={t.id} value={String(t.id)}>
-                    {t.title} ({t.origin} → {t.destination})
+                    {formatTripOptionLabel(t)}
                   </option>
                 ))
               )}
@@ -260,8 +347,8 @@ function MapContent() {
         <CardContent className="p-6">
           <TravelMapCanvas
             pins={pins}
-            originLabel={intel?.origin || "Hyderabad"}
-            destinationLabel={intel?.destination || "Ooty"}
+            originLabel={normalizePlaceLabel(intel?.origin || "Hyderabad")}
+            destinationLabel={normalizePlaceLabel(intel?.destination || "Ooty")}
             routeSegments={intel?.route_segments}
             stopMarkers={
               intel?.stops_plan?.map((sp, i) => ({
@@ -366,7 +453,7 @@ function MapContent() {
                 <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#75675A]">
                   Nearby Attractions
                 </p>
-                {intel.nearby_attractions.slice(0, 5).map((a) => (
+                {uniqueNearbyAttractions.slice(0, 5).map((a) => (
                   <div
                     key={a.name}
                     className="p-3 rounded-xl bg-[#F1EBDD]/75 border border-[#D5C5AA]/80 flex justify-between items-center gap-2"
@@ -389,7 +476,7 @@ function MapContent() {
                 <p className="text-[11px] uppercase tracking-[0.14em] text-[#75675A] flex items-center gap-1">
                   <Utensils className="h-3 w-3 text-[#A77B55]" /> Local Restaurants
                 </p>
-                {intel.nearby_restaurants.map((r) => (
+                {uniqueNearbyRestaurants.map((r) => (
                   <div
                     key={r.name}
                     className="p-3 rounded-xl bg-[#FFFCF5] border border-[#E6DDCF] flex justify-between items-center gap-2"
@@ -401,7 +488,11 @@ function MapContent() {
                         {r.distance_from_stay_km !== null ? ` · ${r.distance_from_stay_km} km` : ""}
                       </p>
                     </div>
-                    <span className="font-medium text-[#30251F]">~{formatINR(r.avg_cost_inr)}</span>
+                    {r.already_scheduled ? (
+                      <Badge variant="olive">In Plan</Badge>
+                    ) : (
+                      <span className="font-medium text-[#30251F]">~{formatINR(r.avg_cost_inr)}</span>
+                    )}
                   </div>
                 ))}
               </div>

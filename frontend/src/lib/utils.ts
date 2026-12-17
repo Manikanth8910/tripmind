@@ -154,6 +154,11 @@ export function formatServiceCode(
   if (mode === "flight") {
     return clean.toLowerCase().startsWith("flight") ? clean : `Flight ${clean}`;
   }
+  if (mode === "bus") {
+    const lower = clean.toLowerCase();
+    if (lower.startsWith("bus") || lower.startsWith("coach")) return clean;
+    return `Coach ${clean}`;
+  }
   if (mode === "train") {
     const lower = clean.toLowerCase();
     if (lower.startsWith("train")) return clean;
@@ -265,14 +270,109 @@ export function humanizeTransportSuggestion(
 ): string {
   if (!text) return "";
   let out = replaceInline24hTimes(text.trim());
-  out = out.replace(/\b(Train|Flight)\s+arrival\s+at\s+/gi, "$1 arrives at ");
+  out = out.replace(/\b(Train|Flight|Bus)\s+arrival\s+at\s+/gi, "$1 arrives at ");
   out = out.replace(/\s*->\s*/g, ", then ");
   out = out.replace(/~(\d+)\s*m\b/g, "~$1 min");
   if (compactArrivalPrefix) {
     out = out.replace(
-      /^(?:Train|Flight)\s+arrives\s+at\s+.+?,\s*then\s+/i,
+      /^(?:Train|Flight|Bus)\s+arrives\s+at\s+.+?,\s*then\s+/i,
       "Station transfer: "
     );
   }
   return out;
+}
+
+export interface SelectableTrip {
+  id: number;
+  title: string;
+  origin?: string;
+  destination?: string;
+  start_date?: string;
+  days?: number;
+  status?: string;
+  travellers_count?: number;
+  total_budget?: number;
+  selected_tier?: string;
+}
+
+export function normalizePlaceLabel(val?: string | null): string {
+  const cleaned = String(val ?? "").trim();
+  if (!cleaned) return "";
+  return cleaned
+    .split(/(\s*→\s*|\s+to\s+|\s*-\s*)/i)
+    .map((part) => {
+      if (/^(?:\s*→\s*|\s+to\s+|\s*-\s*)$/i.test(part)) return part;
+      // Only title-case segments that are entirely lowercase or multi-word lowercase
+      return part.replace(/\b[a-z][a-z']*/g, (w) => w.charAt(0).toUpperCase() + w.slice(1));
+    })
+    .join("");
+}
+
+function formatShortTripDate(raw?: string): string {
+  if (!raw) return "";
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return raw;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
+/**
+ * Deduplicate trip lists for UI dropdown selectors without mutating user records.
+ * - `route`: collapses trips sharing origin, destination, days & start_date (ideal for Route Atlas).
+ * - `exact`: collapses identical trip clones sharing route, schedule, travellers, budget & tier.
+ */
+export function dedupeTripsForSelector<T extends SelectableTrip>(
+  trips: T[],
+  preserveId?: string | null,
+  mode: "route" | "exact" = "exact"
+): T[] {
+  const bestByKey = new Map<string, T>();
+  const priority = (t: T): number => {
+    if (preserveId && String(t.id) === String(preserveId)) return 3;
+    if (t.status === "confirmed") return 2;
+    return 1;
+  };
+
+  for (const t of trips) {
+    const orig = (t.origin || t.title || "").trim().toLowerCase();
+    const dest = (t.destination || "").trim().toLowerCase();
+    const baseKey = `${orig}::${dest}::${t.days ?? ""}::${t.start_date || ""}`;
+    const key =
+      mode === "route"
+        ? baseKey
+        : `${baseKey}::${t.travellers_count ?? ""}::${t.total_budget ?? ""}::${t.selected_tier || ""}`;
+
+    const existing = bestByKey.get(key);
+    if (!existing) {
+      bestByKey.set(key, t);
+      continue;
+    }
+    const pNew = priority(t);
+    const pOld = priority(existing);
+    if (pNew > pOld || (pNew === pOld && t.id > existing.id)) {
+      bestByKey.set(key, t);
+    }
+  }
+  return Array.from(bestByKey.values());
+}
+
+export function formatTripOptionLabel(
+  trip: SelectableTrip,
+  options?: { includeBudget?: boolean; includeStatus?: boolean }
+): string {
+  const orig = normalizePlaceLabel(trip.origin);
+  const dest = normalizePlaceLabel(trip.destination);
+  const baseRoute = orig && dest ? `${orig} → ${dest}` : normalizePlaceLabel(trip.title);
+  const parts: string[] = [baseRoute];
+  if (trip.days) parts.push(`${trip.days}D`);
+  const d = formatShortTripDate(trip.start_date);
+  if (d) parts.push(d);
+  if (options?.includeBudget && trip.total_budget) {
+    parts.push(formatINR(trip.total_budget));
+  }
+  if (options?.includeStatus !== false && trip.status === "confirmed") {
+    parts.push("Confirmed");
+  }
+  return parts.join(" · ");
 }

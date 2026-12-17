@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -138,6 +138,57 @@ def create_trip(
 
     if payload.search_id is not None:
         persistence_service.get_owned_search(db, payload.search_id, current_user.id)
+
+    # Guard against accidental double-clicks creating identical planned trips seconds apart
+    recent_candidates = (
+        db.query(Trip)
+        .filter(Trip.user_id == current_user.id, Trip.status == "planned")
+        .order_by(Trip.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    now_utc = datetime.now(timezone.utc)
+    req_stops_key = [
+        (s.destination.strip().lower(), int(s.days), s.stay_preference or payload.accommodation_preference)
+        for s in (payload.destinations or [])
+    ]
+    req_effective_days = (
+        sum(int(s.days) for s in payload.destinations)
+        if payload.destinations and len(payload.destinations) >= 2
+        else payload.days
+    )
+    req_dest_key = (
+        " → ".join(s.destination.strip().lower() for s in payload.destinations)
+        if payload.destinations and len(payload.destinations) >= 2
+        else payload.destination.strip().lower()
+    )
+    for recent in recent_candidates:
+        if not recent.created_at:
+            continue
+        r_dt = recent.created_at if recent.created_at.tzinfo else recent.created_at.replace(tzinfo=timezone.utc)
+        if (now_utc - r_dt).total_seconds() > 90:
+            continue
+        r_stops_key = [
+            (str(sp.get("destination", "")).strip().lower(), int(sp.get("days", 0)), sp.get("stay_preference") or recent.accommodation_preference)
+            for sp in (getattr(recent, "stops_plan", None) or [])
+        ]
+        if (
+            (recent.origin or "").strip().lower() == payload.origin.strip().lower()
+            and (recent.destination or "").strip().lower() == req_dest_key
+            and recent.start_date == payload.start_date
+            and recent.days == req_effective_days
+            and recent.travellers_count == payload.travellers_count
+            and float(recent.budget_per_person or 0) == float(payload.budget_per_person or 0)
+            and recent.transportation_preference == payload.transportation_preference
+            and recent.accommodation_preference == payload.accommodation_preference
+            and recent.selected_tier == payload.selected_tier
+            and recent.search_id == (payload.search_id or (selected_journey.search_id if selected_journey else None))
+            and recent.selected_journey_id == payload.selected_journey_id
+            and r_stops_key == req_stops_key
+        ):
+            res = _serialize_trip(recent)
+            res["deduplicated"] = True
+            return res
 
     plan = orchestrator.plan_trip(
         db=db,

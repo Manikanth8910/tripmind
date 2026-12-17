@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.models.db_models import Destination, SavedDestination, TravelSearch, User
 from app.schemas.schemas import (
     AccommodationSearchRequest,
+    BusSearchRequest,
     CombinedTravelSearchRequest,
     FlightSearchRequest,
     RailwaySearchRequest,
@@ -15,6 +16,7 @@ from app.schemas.schemas import (
     SelectJourneyRequest,
 )
 from app.services.accommodation_service import accommodation_service
+from app.services.bus_service import search_buses
 from app.services.flight_service import search_flights
 from app.services.geo_service import get_map_provider_status
 from app.services.hindsight_service import hindsight_service
@@ -139,6 +141,59 @@ def flight_search(
     return res
 
 
+@router.post("/api/buses/search")
+def bus_search(
+    payload: BusSearchRequest,
+    sort_by: str = Query(default="recommended"),
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        res = search_buses(
+            source=payload.source,
+            destination=payload.destination,
+            travel_date=payload.travel_date,
+            travellers=payload.travellers,
+            bus_type=payload.bus_type,
+            max_budget=payload.max_budget,
+            preferred_departure_time=payload.preferred_departure_time,
+            journey_type=payload.journey_type,
+            sort_by=sort_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+    if current_user is not None:
+        saved_search = persistence_service.save_travel_search(
+            db=db,
+            user_id=current_user.id,
+            search_type="bus",
+            origin=payload.source,
+            destination=payload.destination,
+            departure_date=payload.travel_date,
+            return_date=None,
+            adults=payload.travellers,
+            children=0,
+            preferences={
+                "bus_type": payload.bus_type,
+                "max_budget": payload.max_budget,
+                "preferred_departure_time": payload.preferred_departure_time,
+                "journey_type": payload.journey_type,
+            },
+            options_payloads=res["buses"],
+            data_sources={"bus_meta": {"data_source": res["data_source"]}},
+            is_live=res["is_live"],
+        )
+        res["search_id"] = saved_search.id
+        res["buses"] = [
+            persistence_service.serialize_option(opt)
+            for opt in saved_search.transport_options
+        ]
+    return res
+
+
 @router.post("/api/travel/search")
 def combined_travel_search(
     payload: CombinedTravelSearchRequest,
@@ -157,6 +212,7 @@ def combined_travel_search(
             children=payload.children,
             preferred_class=payload.preferred_class,
             cabin_class=payload.cabin_class,
+            bus_type=payload.bus_type,
             max_budget=payload.max_budget,
             preferred_departure_time=payload.preferred_departure_time,
             preferred_airlines=payload.preferred_airlines,
@@ -179,11 +235,13 @@ def generate_travel_recommendations(
 ):
     trains = []
     flights = []
+    buses = []
     search_id = payload.search_id
     origin = payload.origin or ""
     destination = payload.destination or ""
     rail_meta = {}
     flight_meta = {}
+    bus_meta = {}
     last_updated = None
 
     if search_id is not None:
@@ -207,14 +265,18 @@ def generate_travel_recommendations(
                 children=search_row.children,
                 preferred_class=payload.preferred_class or "3A",
                 cabin_class=payload.cabin_class,
+                bus_type=payload.bus_type or "any",
                 max_budget=payload.max_budget,
+                modes=list(payload.modes) if payload.modes else None,
                 force_refresh=True,
             )
             search_id = refreshed["search_id"]
             trains = refreshed["trains"]
             flights = refreshed["flights"]
+            buses = refreshed.get("buses", [])
             rail_meta = refreshed["rail_meta"]
             flight_meta = refreshed["flight_meta"]
+            bus_meta = refreshed.get("bus_meta", {})
             origin = refreshed["origin"]
             destination = refreshed["destination"]
             last_updated = refreshed["last_updated"]
@@ -225,9 +287,11 @@ def generate_travel_recommendations(
             ]
             trains = [o for o in opts if o["mode"] == "train"]
             flights = [o for o in opts if o["mode"] == "flight"]
+            buses = [o for o in opts if o["mode"] == "bus"]
             ds = search_row.data_sources or {}
             rail_meta = ds.get("rail_meta", {})
             flight_meta = ds.get("flight_meta", {})
+            bus_meta = ds.get("bus_meta", {})
             origin = search_row.origin
             destination = search_row.destination
             last_updated = ds.get("last_updated")
@@ -249,10 +313,12 @@ def generate_travel_recommendations(
                 children=payload.children,
                 preferred_class=payload.preferred_class or "3A",
                 cabin_class=payload.cabin_class,
+                bus_type=payload.bus_type or "any",
                 max_budget=payload.max_budget,
                 preferred_departure_time=payload.preferred_departure_time or "any",
                 preferred_airlines=payload.preferred_airlines,
                 max_connections=payload.max_connections,
+                modes=list(payload.modes) if payload.modes else None,
             )
         except ValueError as exc:
             raise HTTPException(
@@ -261,8 +327,10 @@ def generate_travel_recommendations(
         search_id = search_res["search_id"]
         trains = search_res["trains"]
         flights = search_res["flights"]
+        buses = search_res.get("buses", [])
         rail_meta = search_res["rail_meta"]
         flight_meta = search_res["flight_meta"]
+        bus_meta = search_res.get("bus_meta", {})
         origin = search_res["origin"]
         destination = search_res["destination"]
         last_updated = search_res["last_updated"]
@@ -273,6 +341,7 @@ def generate_travel_recommendations(
         "preferred_departure_time": payload.preferred_departure_time,
         "preferred_train_class": payload.preferred_train_class or payload.preferred_class,
         "cabin_class": payload.cabin_class,
+        "bus_type": payload.bus_type,
         "preferred_airline": payload.preferred_airline,
         "preferred_airlines": payload.preferred_airlines,
         "comfort_preference": payload.comfort_preference,
@@ -290,6 +359,7 @@ def generate_travel_recommendations(
         destination=destination,
         trains=trains,
         flights=flights,
+        buses=buses,
         preference_overrides=overrides,
         use_ai_explanations=payload.use_ai_explanations,
         use_hindsight=payload.use_hindsight,
@@ -300,8 +370,10 @@ def generate_travel_recommendations(
         "destination": destination,
         "trains": trains,
         "flights": flights,
+        "buses": buses,
         "rail_meta": rail_meta,
         "flight_meta": flight_meta,
+        "bus_meta": bus_meta,
         "last_updated": last_updated,
         **rec,
     }
@@ -334,6 +406,7 @@ def get_personalisation_comparison(
     opts = [persistence_service.serialize_option(o) for o in search_row.transport_options]
     trains = [o for o in opts if o["mode"] == "train"]
     flights = [o for o in opts if o["mode"] == "flight"]
+    buses = [o for o in opts if o["mode"] == "bus"]
     rec = recommendation_service.generate_recommendations(
         db=db,
         user=current_user,
@@ -341,6 +414,7 @@ def get_personalisation_comparison(
         destination=search_row.destination,
         trains=trains,
         flights=flights,
+        buses=buses,
         preference_overrides={"current_instruction": current_instruction},
         use_ai_explanations=False,
         use_hindsight=True,
@@ -395,6 +469,16 @@ def select_journey(
             insight_text += f" over alternatives ({', '.join(str(r) for r in rejected[:2])})"
         insight_text += " — favours affordable rail journeys when duration stays practical."
         tags = ["train", "budget" if (fare is not None and float(fare) <= 3500) else "rail", str(dest).lower()]
+    elif payload.mode == "bus":
+        transfer_text = "direct coach" if transfers == 0 else f"{transfers} transfer"
+        insight_text = (
+            f"For {origin} to {dest}, traveller selected bus {carrier} {fare_part} ({dur}, dep {dep}, "
+            f"{transfer_text}, category {payload.recommendation_category})"
+        )
+        if rejected:
+            insight_text += f" over alternatives ({', '.join(str(r) for r in rejected[:2])})"
+        insight_text += " — comfortable intercity coach travel along road corridors."
+        tags = ["bus", "coach", "budget" if (fare is not None and float(fare) <= 3500) else "road", str(dest).lower()]
     else:
         insight_text = (
             f"For {origin} to {dest}, traveller selected {'direct ' if transfers == 0 else ''}flight {carrier} "
@@ -672,6 +756,7 @@ def get_integrations_status():
         "map_provider": get_map_provider_status(),
         "railway_mode": settings.railway_mode,
         "flight_mode": settings.flight_mode,
+        "bus_mode": settings.bus_mode,
         "accommodation_mode": settings.accommodation_mode,
         "weather_mode": "openweathermap_live" if settings.OPENWEATHER_API_KEY else "open_meteo_with_seasonal_fallback",
     }

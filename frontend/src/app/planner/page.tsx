@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -8,6 +8,7 @@ import {
   ArrowRight,
   BookmarkCheck,
   Brain,
+  Bus,
   CheckCircle2,
   Clock,
   ExternalLink,
@@ -40,11 +41,13 @@ import {
 import { apiRequest, getToken } from "@/lib/api";
 import { getDestinationImage } from "@/lib/imagery";
 import {
+  dedupeTripsForSelector,
   formatINR,
   formatScheduleRange,
   formatServiceCode,
   formatStopsOrTransfers,
   formatTimeWithDay,
+  formatTripOptionLabel,
   pluralize,
 } from "@/lib/utils";
 
@@ -80,11 +83,17 @@ interface NormalizedOption {
   id: string;
   db_option_id?: number;
   search_id?: number;
-  mode: "train" | "flight";
+  mode: "train" | "flight" | "bus";
   provider?: string;
   data_source?: string;
   identifier?: string;
   carrier_name?: string;
+  operator_name?: string;
+  service_number?: string;
+  bus_type?: string;
+  bus_type_key?: string;
+  amenities?: string[];
+  rest_stop?: string;
   train_number?: string;
   train_name?: string;
   airline_name?: string;
@@ -173,7 +182,9 @@ interface DiscoveryRecommendationsResponse {
   destination: string;
   trains: NormalizedOption[];
   flights: NormalizedOption[];
+  buses?: NormalizedOption[];
   rail_meta: {
+    included?: boolean;
     data_source?: string;
     is_live?: boolean;
     notice?: string;
@@ -182,7 +193,15 @@ interface DiscoveryRecommendationsResponse {
     rail_connectivity_note?: string;
     nearest_railhead?: string;
   };
-  flight_meta: { data_source?: string; is_live?: boolean; notice?: string; last_updated?: string };
+  flight_meta: { included?: boolean; data_source?: string; is_live?: boolean; notice?: string; last_updated?: string };
+  bus_meta?: {
+    included?: boolean;
+    data_source?: string;
+    is_live?: boolean;
+    notice?: string;
+    connectivity_note?: string;
+    last_updated?: string;
+  };
   last_updated: string | null;
   hindsight_status?: string;
   hindsight_error?: string | null;
@@ -212,7 +231,11 @@ interface DiscoveryRecommendationsResponse {
     };
   } | null;
   recommendations: Record<string, RecommendationCardData>;
-  comparison: { train: ComparisonSide; flight: ComparisonSide } | null;
+  comparison: {
+    train: ComparisonSide;
+    flight: ComparisonSide;
+    bus?: ComparisonSide;
+  } | null;
 }
 
 interface StayOption {
@@ -270,8 +293,10 @@ interface GeneratedTrip {
       tier: string;
       label: string;
       recommended_transport: {
+        mode?: string;
         train_name?: string;
         airline_name?: string;
+        carrier_name?: string;
         transfers?: number;
         total_fare?: number;
       };
@@ -355,7 +380,13 @@ function PlannerContent() {
   const adults = Math.min(9, Math.max(1, parseInt(adultsInput, 10) || 1));
   const children = Math.min(8, Math.max(0, parseInt(childrenInput, 10) || 0));
   const budgetPerPerson = Math.max(1000, parseInt(budgetInput, 10) || 5000);
-  const [transportPref, setTransportPref] = useState<"any" | "train" | "flight">("any");
+  const [transportPref, setTransportPref] = useState<"any" | "train" | "flight" | "bus">("any");
+  const [researchModes, setResearchModes] = useState<Array<"train" | "flight" | "bus">>([
+    "train",
+    "flight",
+    "bus",
+  ]);
+  const [busType, setBusType] = useState("any");
   const [depTimePref, setDepTimePref] = useState("any");
   const [trainClass, setTrainClass] = useState("3A");
   const [cabinClass, setCabinClass] = useState<"economy" | "premium_economy" | "business" | "first">("economy");
@@ -374,6 +405,7 @@ function PlannerContent() {
   const [currentInstruction, setCurrentInstruction] = useState("");
 
   const [discovering, setDiscovering] = useState(false);
+  const generateInFlightRef = useRef(false);
   const [discoveryResult, setDiscoveryResult] = useState<DiscoveryRecommendationsResponse | null>(null);
   const [accomResult, setAccomResult] = useState<AccommodationDiscoveryResponse | null>(null);
   const [selectedStay, setSelectedStay] = useState<StayOption | null>(null);
@@ -404,7 +436,16 @@ function PlannerContent() {
     searchParams.get("tool") === "what-if" ? "what-if" : "compose"
   );
   const [savedTrips, setSavedTrips] = useState<
-    Array<{ id: number; title: string; days: number; total_budget: number }>
+    Array<{
+      id: number;
+      title: string;
+      origin?: string;
+      destination?: string;
+      start_date?: string;
+      days: number;
+      total_budget: number;
+      status?: string;
+    }>
   >([]);
   const [simTripId, setSimTripId] = useState<string>("");
   const [simBudgetDelta, setSimBudgetDelta] = useState(3000);
@@ -445,6 +486,22 @@ function PlannerContent() {
       direct_journey_only?: boolean;
     }>("/api/users/me/preferences")
       .then((pref) => {
+        if (pref.preferred_transportation) {
+          const pt = pref.preferred_transportation.toLowerCase();
+          if (pt === "bus") {
+            setTransportPref("bus");
+            setResearchModes(["bus"]);
+          } else if (pt === "train") {
+            setTransportPref("train");
+            setResearchModes(["train"]);
+          } else if (pt === "flight") {
+            setTransportPref("flight");
+            setResearchModes(["flight"]);
+          } else {
+            setTransportPref("any");
+            setResearchModes(["train", "flight", "bus"]);
+          }
+        }
         if (pref.preferred_departure_time) setDepTimePref(pref.preferred_departure_time);
         if (pref.preferred_train_class) setTrainClass(pref.preferred_train_class);
         if (pref.preferred_airline) setPreferredAirlines(pref.preferred_airline);
@@ -493,14 +550,24 @@ function PlannerContent() {
   useEffect(() => {
     if (!getToken()) return;
     apiRequest<{
-      trips: Array<{ id: number; title: string; days: number; total_budget: number }>;
+      trips: Array<{
+        id: number;
+        title: string;
+        origin?: string;
+        destination?: string;
+        start_date?: string;
+        days: number;
+        total_budget: number;
+        status?: string;
+      }>;
     }>("/api/trips")
       .then((res) => {
-        setSavedTrips(res.trips || []);
+        const uniqueSaved = dedupeTripsForSelector(res.trips || [], null, "exact");
+        setSavedTrips(uniqueSaved);
         if (generatedTrip) {
           setSimTripId(String(generatedTrip.id));
-        } else if (!simTripId && res.trips && res.trips.length > 0) {
-          setSimTripId(String(res.trips[0].id));
+        } else if (!simTripId && uniqueSaved.length > 0) {
+          setSimTripId(String(uniqueSaved[0].id));
         }
       })
       .catch(() => {});
@@ -576,6 +643,36 @@ function PlannerContent() {
     }
   };
 
+  const handleSelectTransportRequirement = (val: "any" | "train" | "flight" | "bus") => {
+    setTransportPref(val);
+    if (val === "any") {
+      setResearchModes(["train", "flight", "bus"]);
+    } else {
+      setResearchModes([val]);
+    }
+  };
+
+  const toggleResearchMode = (m: "train" | "flight" | "bus") => {
+    setResearchModes((prev) => {
+      const exists = prev.includes(m);
+      if (exists && prev.length === 1) return prev; // Keep at least one mode selected
+      const next = exists ? prev.filter((x) => x !== m) : [...prev, m];
+      if (next.length >= 2) {
+        setTransportPref("any");
+      } else if (next.length === 1) {
+        setTransportPref(next[0]);
+      }
+      return next;
+    });
+  };
+
+  const activeResearchLabel =
+    researchModes.length === 3
+      ? "Bus, Train & Flight"
+      : researchModes
+          .map((m) => (m === "train" ? "Trains" : m === "flight" ? "Flights" : "Buses"))
+          .join(" & ");
+
   const handleDiscoverAndRecommend = async () => {
     setDiscovering(true);
     setError(null);
@@ -597,6 +694,8 @@ function PlannerContent() {
               preferred_class: trainClass,
               preferred_train_class: trainClass,
               cabin_class: cabinClass,
+              bus_type: busType,
+              modes: researchModes,
               max_budget: totalBudgetCap,
               preferred_mode: transportPref,
               preferred_departure_time: depTimePref,
@@ -664,6 +763,7 @@ function PlannerContent() {
             rejected_alternatives: [
               ...(discoveryResult?.trains || []),
               ...(discoveryResult?.flights || []),
+              ...(discoveryResult?.buses || []),
             ]
               .filter((other) => other.id !== opt.id)
               .slice(0, 2)
@@ -716,12 +816,14 @@ function PlannerContent() {
 
   const handleGenerate = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (generateInFlightRef.current) return;
+    generateInFlightRef.current = true;
     setLoading(true);
     setError(null);
     try {
       const chosenMode =
         selectedOption?.mode ||
-        (transportPref === "flight" ? "flight" : "train");
+        (transportPref === "flight" ? "flight" : transportPref === "bus" ? "bus" : "train");
       const isMultiSubmit = tripMode === "multi" && multiStops.length >= 2;
       const trip = await apiRequest<GeneratedTrip>("/api/trips", {
         method: "POST",
@@ -761,6 +863,7 @@ function PlannerContent() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate trip.");
     } finally {
+      generateInFlightRef.current = false;
       setLoading(false);
     }
   };
@@ -850,7 +953,7 @@ function PlannerContent() {
                     ) : (
                       savedTrips.map((t) => (
                         <option key={t.id} value={String(t.id)}>
-                          {t.title} ({t.days}D)
+                          {formatTripOptionLabel(t, { includeBudget: true })}
                         </option>
                       ))
                     )}
@@ -1352,25 +1455,28 @@ function PlannerContent() {
             {step === 3 && (
               <div className="space-y-6 accordion-enter">
                 <div>
-                  <SectionLabel>Step 03 · Rail, Flight & Preferences</SectionLabel>
+                  <SectionLabel>Step 03 · Bus, Rail, Flight &amp; Preferences</SectionLabel>
                   <h2 className="font-editorial text-3xl text-[#30251F] mt-1">
-                    Refine transport & pace
+                    Refine transport &amp; pace
                   </h2>
                   <p className="text-xs text-[#75675A] mt-1">
-                    Defaults pre-loaded from your saved Digital Twin profile where available.
+                    Research a specific mode (Bus, Train, or Plane) or compare all three side-by-side before booking.
                   </p>
                 </div>
 
-                <div className="grid sm:grid-cols-3 gap-3">
+                <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   {[
-                    { val: "any", label: "Compare Train & Flight", note: "Unified discovery" },
+                    { val: "any", label: "Compare & Book All", note: "Bus · Train · Flight" },
+                    { val: "bus", label: "Prioritize Bus", note: "AC Sleeper & Volvo coaches" },
                     { val: "train", label: "Prioritize Rail", note: "Express & hill corridors" },
                     { val: "flight", label: "Prioritize Air", note: "Fastest point-to-point" },
                   ].map((t) => (
                     <button
                       type="button"
                       key={t.val}
-                      onClick={() => setTransportPref(t.val as "any" | "train" | "flight")}
+                      onClick={() =>
+                        handleSelectTransportRequirement(t.val as "any" | "train" | "flight" | "bus")
+                      }
                       className={`p-3.5 rounded-2xl border text-left cursor-pointer transition-all ${
                         transportPref === t.val
                           ? "bg-[#30251F] text-[#F8F4EA] border-[#30251F]"
@@ -1389,7 +1495,50 @@ function PlannerContent() {
                   ))}
                 </div>
 
-                <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+                {/* Granular Mode Comparison Checklist */}
+                <div className="rounded-2xl bg-[#F1EBDD]/70 border border-[#E6DDCF] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <span className="font-medium text-[#30251F]">
+                    Include in detailed research &amp; comparison:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      [
+                        { key: "bus", label: "Bus Coaches", icon: Bus },
+                        { key: "train", label: "Rail / Trains", icon: Train },
+                        { key: "flight", label: "Flights / Plane", icon: Plane },
+                      ] as const
+                    ).map(({ key, label, icon: IconComp }) => {
+                      const active = researchModes.includes(key);
+                      return (
+                        <button
+                          type="button"
+                          key={key}
+                          onClick={() => toggleResearchMode(key)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border transition-colors cursor-pointer ${
+                            active
+                              ? "bg-[#30251F] text-[#FFFCF5] border-[#30251F]"
+                              : "bg-[#FFFCF5] text-[#75675A] border-[#D5C5AA] hover:border-[#A77B55]"
+                          }`}
+                        >
+                          <IconComp className="h-3.5 w-3.5" />
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3.5 text-xs">
+                  <div>
+                    <label className="block text-[#75675A] mb-1">Bus Coach Type</label>
+                    <Select value={busType} onChange={(e) => setBusType(e.target.value)}>
+                      <option value="any">Any Coach</option>
+                      <option value="ac_sleeper">AC Sleeper (2+1)</option>
+                      <option value="volvo_semisleeper">Volvo Semi-Sleeper</option>
+                      <option value="ac_seater">AC Seater Pushback</option>
+                      <option value="non_ac">Non-AC Express</option>
+                    </Select>
+                  </div>
                   <div>
                     <label className="block text-[#75675A] mb-1">Train Class</label>
                     <Select value={trainClass} onChange={(e) => setTrainClass(e.target.value)}>
@@ -1503,8 +1652,8 @@ function PlannerContent() {
               <div className="space-y-6 accordion-enter">
                 <div>
                   <SectionLabel>Step 04 · Real-Time Discovery &amp; Trip Composition</SectionLabel>
-                  <h2 className="type-section-heading text-[#30251F] mt-1">
-                    Discover trains &amp; flights, then save your trip
+                    <h2 className="type-section-heading text-[#30251F] mt-1">
+                    Research {activeResearchLabel}, then save your trip
                   </h2>
                 </div>
 
@@ -1685,8 +1834,10 @@ function PlannerContent() {
                   >
                     <Train className="h-4 w-4" />
                     {discovering
-                      ? "Searching Trains & Flights..."
-                      : "1. Discover Trains & Flights"}
+                      ? `Researching ${activeResearchLabel}...`
+                      : researchModes.length > 1
+                      ? `1. Compare ${activeResearchLabel}`
+                      : `1. Research ${activeResearchLabel}`}
                   </Button>
                   <Button type="submit" variant="primary" size="lg" disabled={loading}>
                     <Sparkles className="h-4 w-4" />
@@ -1717,7 +1868,7 @@ function PlannerContent() {
                       onClick={handleDiscoverAndRecommend}
                       disabled={discovering}
                     >
-                      {discovering ? "Searching..." : "Discover Trains & Flights →"}
+                      {discovering ? "Researching..." : `Discover ${activeResearchLabel} →`}
                     </Button>
                   )}
                   <Button type="button" variant="primary" onClick={() => setStep((s) => s + 1)}>
@@ -1811,12 +1962,21 @@ function PlannerContent() {
               </h2>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge variant={discoveryResult.rail_meta?.is_live ? "olive" : "amber"}>
-                Rail: {discoveryResult.rail_meta?.data_source || "demo"}
-              </Badge>
-              <Badge variant={discoveryResult.flight_meta?.is_live ? "olive" : "amber"}>
-                Flights: {discoveryResult.flight_meta?.data_source || "demo"}
-              </Badge>
+              {discoveryResult.bus_meta?.included !== false && (discoveryResult.buses?.length || 0) > 0 && (
+                <Badge variant={discoveryResult.bus_meta?.is_live ? "olive" : "amber"}>
+                  Bus: {discoveryResult.bus_meta?.data_source || "demo"}
+                </Badge>
+              )}
+              {discoveryResult.rail_meta?.included !== false && (
+                <Badge variant={discoveryResult.rail_meta?.is_live ? "olive" : "amber"}>
+                  Rail: {discoveryResult.rail_meta?.data_source || "demo"}
+                </Badge>
+              )}
+              {discoveryResult.flight_meta?.included !== false && (
+                <Badge variant={discoveryResult.flight_meta?.is_live ? "olive" : "amber"}>
+                  Flights: {discoveryResult.flight_meta?.data_source || "demo"}
+                </Badge>
+              )}
               {discoveryResult.last_updated && (
                 <span className="text-[#75675A]">
                   Updated {new Date(discoveryResult.last_updated).toLocaleTimeString()}
@@ -1894,6 +2054,8 @@ function PlannerContent() {
                       <Badge variant="espresso" className="capitalize">
                         {opt.mode === "flight" ? (
                           <Plane className="h-3 w-3" />
+                        ) : opt.mode === "bus" ? (
+                          <Bus className="h-3 w-3" />
                         ) : (
                           <Train className="h-3 w-3" />
                         )}
@@ -2005,68 +2167,106 @@ function PlannerContent() {
             })}
           </div>
 
-          {/* Unified Train vs Flight Comparison */}
-          {discoveryResult.comparison && (
-            <Card>
-              <CardHeader className="border-b border-[#D5C5AA]/75">
-                <SectionLabel>Side-by-Side Comparison</SectionLabel>
-                <h3 className="type-card-heading text-[#30251F] mt-1">
-                  Train vs Flight Unified Matrix
-                </h3>
-              </CardHeader>
-              <CardContent className="pt-5 overflow-x-auto tabular-nums">
-                <table className="w-full text-sm text-left">
-                  <thead>
-                    <tr className="border-b border-[#D5C5AA] text-xs text-[#75675A] bg-[#F1EBDD]/60">
-                      <th className="py-2.5 pr-4 font-medium">Comparison</th>
-                      <th className="py-2.5 pr-4 font-medium">
-                        Train ({discoveryResult.comparison.train.carrier})
-                      </th>
-                      <th className="py-2.5 pr-4 font-medium">
-                        Flight ({discoveryResult.comparison.flight.carrier})
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="text-xs">
-                    {[
-                      ["Total Fare", discoveryResult.comparison.train.total_fare, discoveryResult.comparison.flight.total_fare],
-                      ["Duration", discoveryResult.comparison.train.duration, discoveryResult.comparison.flight.duration],
-                      [
-                        "Departure",
-                        formatTimeWithDay(discoveryResult.comparison.train.departure),
-                        formatTimeWithDay(discoveryResult.comparison.flight.departure),
-                      ],
-                      [
-                        "Arrival",
-                        formatTimeWithDay(discoveryResult.comparison.train.arrival),
-                        formatTimeWithDay(discoveryResult.comparison.flight.arrival),
-                      ],
-                      [
-                        "Transfers / Stops",
-                        formatStopsOrTransfers(discoveryResult.comparison.train.transfers, "train"),
-                        formatStopsOrTransfers(discoveryResult.comparison.flight.transfers, "flight"),
-                      ],
-                      ["Availability", discoveryResult.comparison.train.availability, discoveryResult.comparison.flight.availability],
-                      [
-                        "Convenience",
-                        `${discoveryResult.comparison.train.convenience_score}/100`,
-                        `${discoveryResult.comparison.flight.convenience_score}/100`,
-                      ],
-                    ].map(([label, tVal, fVal]) => (
-                      <tr key={label} className="border-b border-[#E6DDCF]/60">
-                        <td className="py-3 pr-4 font-medium text-[#30251F]">{label}</td>
-                        <td className="py-3 pr-4 text-[#75675A]">{tVal}</td>
-                        <td className="py-3 pr-4 text-[#75675A]">{fVal}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </CardContent>
-            </Card>
-          )}
+          {/* Unified Multi-Modal Comparison (Bus, Train, Flight based on included modes) */}
+          {discoveryResult.comparison &&
+            (() => {
+              const cols: Array<{ key: "bus" | "train" | "flight"; title: string; side: ComparisonSide }> = [];
+              if (discoveryResult.comparison.bus?.available || discoveryResult.bus_meta?.included) {
+                cols.push({
+                  key: "bus",
+                  title: `Bus (${discoveryResult.comparison.bus?.carrier || "Unavailable"})`,
+                  side: discoveryResult.comparison.bus || {
+                    available: false,
+                    carrier: "No option retrieved",
+                    total_fare: "Unavailable",
+                    duration: "Unavailable",
+                    departure: "Unavailable",
+                    arrival: "Unavailable",
+                    transfers: "Unavailable",
+                    availability: "Unavailable",
+                    convenience_score: "Unavailable",
+                    is_live: false,
+                    is_bookable: false,
+                  },
+                });
+              }
+              if (discoveryResult.comparison.train?.available || discoveryResult.rail_meta?.included) {
+                cols.push({
+                  key: "train",
+                  title: `Train (${discoveryResult.comparison.train.carrier})`,
+                  side: discoveryResult.comparison.train,
+                });
+              }
+              if (discoveryResult.comparison.flight?.available || discoveryResult.flight_meta?.included) {
+                cols.push({
+                  key: "flight",
+                  title: `Flight (${discoveryResult.comparison.flight.carrier})`,
+                  side: discoveryResult.comparison.flight,
+                });
+              }
+              if (cols.length < 2) return null;
 
-          {/* Retrieved Flights & Trains Lists */}
+              const rows: Array<{ label: string; values: string[] }> = [
+                { label: "Total Fare", values: cols.map((c) => c.side.total_fare) },
+                { label: "Duration", values: cols.map((c) => c.side.duration) },
+                { label: "Departure", values: cols.map((c) => formatTimeWithDay(c.side.departure)) },
+                { label: "Arrival", values: cols.map((c) => formatTimeWithDay(c.side.arrival)) },
+                {
+                  label: "Transfers / Stops",
+                  values: cols.map((c) => formatStopsOrTransfers(c.side.transfers, c.key)),
+                },
+                { label: "Availability", values: cols.map((c) => c.side.availability) },
+                {
+                  label: "Convenience",
+                  values: cols.map((c) =>
+                    c.side.convenience_score === "Unavailable"
+                      ? "Unavailable"
+                      : `${c.side.convenience_score}/100`
+                  ),
+                },
+              ];
+
+              return (
+                <Card>
+                  <CardHeader className="border-b border-[#D5C5AA]/75">
+                    <SectionLabel>Side-by-Side Comparison</SectionLabel>
+                    <h3 className="type-card-heading text-[#30251F] mt-1">
+                      {cols.map((c) => (c.key === "bus" ? "Bus" : c.key === "train" ? "Train" : "Flight")).join(" vs ")} Unified Matrix
+                    </h3>
+                  </CardHeader>
+                  <CardContent className="pt-5 overflow-x-auto tabular-nums">
+                    <table className="w-full text-sm text-left">
+                      <thead>
+                        <tr className="border-b border-[#D5C5AA] text-xs text-[#75675A] bg-[#F1EBDD]/60">
+                          <th className="py-2.5 pr-4 font-medium">Comparison</th>
+                          {cols.map((c) => (
+                            <th key={c.key} className="py-2.5 pr-4 font-medium">
+                              {c.title}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="text-xs">
+                        {rows.map((r) => (
+                          <tr key={r.label} className="border-b border-[#E6DDCF]/60">
+                            <td className="py-3 pr-4 font-medium text-[#30251F]">{r.label}</td>
+                            {r.values.map((val, idx) => (
+                              <td key={idx} className="py-3 pr-4 text-[#75675A]">
+                                {val}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              );
+            })()}
+
+          {/* Retrieved Rail, Flight & Bus Lists (rendered strictly per requested modes) */}
           <div className="grid lg:grid-cols-2 gap-6">
+            {discoveryResult.rail_meta?.included !== false && (
             <Card>
               <CardHeader className="border-b border-[#E6DDCF]">
                 <SectionLabel>Retrieved Rail Corridors ({discoveryResult.trains.length})</SectionLabel>
@@ -2130,7 +2330,9 @@ function PlannerContent() {
                 )}
               </CardContent>
             </Card>
+            )}
 
+            {discoveryResult.flight_meta?.included !== false && (
             <Card>
               <CardHeader className="border-b border-[#E6DDCF]">
                 <SectionLabel>Retrieved Flights ({discoveryResult.flights.length})</SectionLabel>
@@ -2204,6 +2406,101 @@ function PlannerContent() {
                 )}
               </CardContent>
             </Card>
+            )}
+
+            {discoveryResult.bus_meta?.included !== false && (discoveryResult.buses || []).length >= 0 && (
+              <Card className={discoveryResult.rail_meta?.included === false && discoveryResult.flight_meta?.included === false ? "lg:col-span-2" : "lg:col-span-2"}>
+                <CardHeader className="border-b border-[#E6DDCF]">
+                  <SectionLabel>
+                    Retrieved Intercity Bus Coaches ({(discoveryResult.buses || []).length})
+                  </SectionLabel>
+                  {discoveryResult.bus_meta?.connectivity_note && (
+                    <p className="text-xs font-medium text-[#8D613A] mt-1.5">
+                      {discoveryResult.bus_meta.connectivity_note}
+                    </p>
+                  )}
+                  <p className="text-xs text-[#75675A] mt-1">
+                    {discoveryResult.bus_meta?.notice}
+                  </p>
+                </CardHeader>
+                <CardContent className="pt-5 space-y-3 text-xs">
+                  {(discoveryResult.buses || []).length === 0 ? (
+                    <p className="text-[#75675A]">No bus coaches matched your coach type or budget filter.</p>
+                  ) : (
+                    <div className="grid md:grid-cols-2 gap-3.5">
+                      {(discoveryResult.buses || []).map((b) => (
+                        <div
+                          key={b.id}
+                          className="p-4 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF] flex items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <p className="font-medium text-sm text-[#30251F] flex items-center gap-1.5">
+                              <Bus className="h-3.5 w-3.5 text-[#A77B55] shrink-0" />
+                              <span className="truncate">{b.operator_name || b.carrier_name}</span>
+                            </p>
+                            <p className="text-[#30251F] font-medium tabular-nums">
+                              {formatScheduleRange(b.departure_time, b.arrival_time)}
+                            </p>
+                            <p className="text-[#75675A]">
+                              {b.bus_type || b.selected_class} · {b.duration_label} ·{" "}
+                              {formatStopsOrTransfers(b.transfers ?? 0, "bus")}
+                            </p>
+                            <p className="text-[11px] text-[#5D534A]">
+                              Boarding: {b.origin_name} → Drop: {b.destination_name}
+                            </p>
+                            {b.via && (
+                              <p className="text-[11px] text-[#75675A]">
+                                Corridor: {b.via}
+                                {b.layover_duration ? ` (${b.layover_duration})` : ""}
+                              </p>
+                            )}
+                            {b.rest_stop && (
+                              <p className="text-[11px] text-[#75675A]">Halt: {b.rest_stop}</p>
+                            )}
+                            {b.amenities && b.amenities.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pt-1">
+                                {b.amenities.slice(0, 4).map((am) => (
+                                  <span
+                                    key={am}
+                                    className="px-2 py-0.5 rounded-full bg-[#FFFCF5] border border-[#E6DDCF] text-[10px] text-[#5D534A]"
+                                  >
+                                    {am}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <p className="text-[#8D613A] pt-0.5">{b.availability_status}</p>
+                          </div>
+                          <div className="text-right shrink-0 space-y-1 tabular-nums">
+                            <p className="type-metric text-lg text-[#30251F]">
+                              {b.total_fare !== null ? formatINR(b.total_fare) : "Unavailable"}
+                            </p>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={selectedOption?.id === b.id ? "primary" : "outline"}
+                              onClick={() => handleSelectJourneyOption(b, "custom")}
+                            >
+                              {selectedOption?.id === b.id ? "Selected" : "Select"}
+                            </Button>
+                            {b.is_bookable && b.booking_url && (
+                              <a
+                                href={b.booking_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="block text-[11px] text-[#A77B55] hover:underline"
+                              >
+                                Book ↗
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
           </div>
 
           {/* MODULE 4: Accommodation Discovery & 3 Stay Categories */}
@@ -2467,13 +2764,22 @@ function PlannerContent() {
                     <div className="space-y-3 text-xs">
                       <div className="p-3 rounded-xl bg-[#F8F4EA] border border-[#E6DDCF]">
                         <p className="font-medium text-[#30251F] flex items-center gap-1.5">
-                          <Train className="h-3.5 w-3.5 text-[#A77B55]" />
-                          {v.recommended_transport?.train_name || v.recommended_transport?.airline_name}
+                          {v.recommended_transport?.airline_name ? (
+                            <Plane className="h-3.5 w-3.5 text-[#A77B55]" />
+                          ) : v.recommended_transport?.mode === "bus" ? (
+                            <Bus className="h-3.5 w-3.5 text-[#A77B55]" />
+                          ) : (
+                            <Train className="h-3.5 w-3.5 text-[#A77B55]" />
+                          )}
+                          {v.recommended_transport?.train_name ||
+                            v.recommended_transport?.airline_name ||
+                            v.recommended_transport?.carrier_name}
                         </p>
                         <p className="text-[#75675A] mt-0.5">
                           {formatStopsOrTransfers(
                             v.recommended_transport?.transfers ?? 0,
-                            v.recommended_transport?.airline_name ? "flight" : "train"
+                            v.recommended_transport?.mode ||
+                              (v.recommended_transport?.airline_name ? "flight" : "train")
                           )}{" "}
                           · Transport {formatINR(v.budget_breakdown.categories?.transportation)}
                         </p>

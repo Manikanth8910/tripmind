@@ -136,6 +136,17 @@ class RailwaySearchRequest(BaseModel):
     journey_type: Literal["all", "direct", "connecting"] = "all"
 
 
+class BusSearchRequest(BaseModel):
+    source: str = Field(min_length=2, max_length=120)
+    destination: str = Field(min_length=2, max_length=120)
+    travel_date: str = Field(min_length=4, max_length=30)
+    travellers: int = Field(default=1, ge=1, le=20)
+    bus_type: str = Field(default="any")
+    max_budget: Optional[float] = Field(default=None, gt=0)
+    preferred_departure_time: str = Field(default="any")
+    journey_type: Literal["all", "direct", "connecting"] = "all"
+
+
 class FlightSearchRequest(BaseModel):
     origin: str = Field(min_length=2, max_length=120)
     destination: str = Field(min_length=2, max_length=120)
@@ -164,7 +175,8 @@ class CombinedTravelSearchRequest(BaseModel):
     preferred_airlines: list[str] = Field(default_factory=list)
     max_connections: Optional[int] = Field(default=None, ge=0, le=3)
     journey_type: Literal["all", "direct", "connecting"] = "all"
-    modes: list[Literal["train", "flight"]] = Field(default_factory=lambda: ["train", "flight"])
+    modes: list[Literal["train", "flight", "bus"]] = Field(default_factory=lambda: ["train", "flight", "bus"])
+    bus_type: str = Field(default="any")
     force_refresh: bool = False
 
 
@@ -178,8 +190,10 @@ class RecommendationRequest(BaseModel):
     children: int = Field(default=0, ge=0, le=8)
     preferred_class: Optional[str] = None
     cabin_class: Literal["economy", "premium_economy", "business", "first"] = "economy"
+    bus_type: Optional[str] = None
+    modes: Optional[list[Literal["train", "flight", "bus"]]] = None
     max_budget: Optional[float] = Field(default=None, gt=0)
-    preferred_mode: Optional[Literal["train", "flight", "any"]] = None
+    preferred_mode: Optional[Literal["train", "flight", "bus", "any"]] = None
     preferred_departure_time: Optional[str] = None
     preferred_train_class: Optional[str] = None
     preferred_airline: Optional[str] = None
@@ -197,7 +211,7 @@ class RecommendationRequest(BaseModel):
 class SelectJourneyRequest(BaseModel):
     search_id: Optional[int] = None
     transport_option_id: Optional[int] = None
-    mode: Literal["train", "flight"]
+    mode: Literal["train", "flight", "bus"]
     recommendation_category: Literal["budget", "best_overall", "comfort", "custom"] = "custom"
     option_snapshot: dict[str, Any]
     recommendation_meta: dict[str, Any] = Field(default_factory=dict)

@@ -219,6 +219,8 @@ class ItineraryAgent:
                     service_tag = f" ({ident})" if str(ident).lower().startswith(("via ", "connecting")) else f" (Train {ident})"
                 elif tr_mode == "flight" and ident:
                     service_tag = f" (Flight {ident})"
+                elif tr_mode == "bus" and ident:
+                    service_tag = f" (Coach {ident})"
                 elif ident:
                     service_tag = f" ({ident})"
                 else:

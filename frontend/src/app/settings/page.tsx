@@ -327,8 +327,9 @@ function SettingsContent() {
                     Preferred Transportation
                   </label>
                   <Select value={transport} onChange={(e) => setTransport(e.target.value)}>
-                    <option value="either">Either (Trains & Flights)</option>
+                    <option value="either">Compare All (Bus, Train & Flight)</option>
                     <option value="train">Train (Express / Scenic Rail)</option>
+                    <option value="bus">Bus (Volvo / AC Sleeper)</option>
                     <option value="flight">Flight</option>
                   </Select>
                 </div>

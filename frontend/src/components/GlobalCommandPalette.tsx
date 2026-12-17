@@ -17,7 +17,7 @@ import {
   PRIMARY_NAV_CATEGORIES,
   UTILITY_NAV_ITEMS,
 } from "@/lib/navigation";
-import { formatINR } from "@/lib/utils";
+import { dedupeTripsForSelector, formatINR } from "@/lib/utils";
 
 interface CommandEntry {
   id: string;
@@ -130,7 +130,7 @@ export function GlobalCommandPalette({
           : Promise.resolve({ trips: [] }),
       ]).then(([destRes, tripRes]) => {
         setDestinations(destRes.destinations || []);
-        setTrips(tripRes.trips || []);
+        setTrips(dedupeTripsForSelector(tripRes.trips || [], null, "exact"));
         setLoadedData(true);
       });
     }

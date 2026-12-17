@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     RAILWAY_API_URL: Optional[str] = None
     RAILWAY_API_HOST: Optional[str] = None
 
+    # Bus Provider (Authorized RedBus / AbhiBus / GDS Partner endpoint)
+    BUS_API_KEY: Optional[str] = None
+    BUS_API_URL: Optional[str] = None
+    BUS_API_HOST: Optional[str] = None
+
     # Flight Providers (Duffel, SerpApi Google Flights, or Aviationstack)
     DUFFEL_API_KEY: Optional[str] = None
     SERPAPI_API_KEY: Optional[str] = None
@@ -92,6 +97,12 @@ class Settings(BaseSettings):
     def railway_mode(self) -> str:
         if self.RAILWAY_API_KEY and self.RAILWAY_API_URL:
             return "authorized_rail_api"
+        return "demo_mode"
+
+    @property
+    def bus_mode(self) -> str:
+        if self.BUS_API_KEY and self.BUS_API_URL:
+            return "authorized_bus_api"
         return "demo_mode"
 
     @property

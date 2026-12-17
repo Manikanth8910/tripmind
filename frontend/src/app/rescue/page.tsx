@@ -26,11 +26,16 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { apiRequest } from "@/lib/api";
-import { formatINR } from "@/lib/utils";
+import { dedupeTripsForSelector, formatINR, formatTripOptionLabel } from "@/lib/utils";
 
 interface TripOption {
   id: number;
   title: string;
+  origin?: string;
+  destination?: string;
+  start_date?: string;
+  days?: number;
+  status?: string;
 }
 
 interface RecoveryPlan {
@@ -141,10 +146,11 @@ function RescueContent() {
   useEffect(() => {
     apiRequest<{ trips: TripOption[] }>("/api/trips")
       .then((res) => {
-        setTrips(res.trips);
         const paramId = searchParams.get("tripId");
+        const unique = dedupeTripsForSelector(res.trips || [], paramId, "exact");
+        setTrips(unique);
         if (paramId) setSelectedTripId(paramId);
-        else if (res.trips.length > 0) setSelectedTripId(String(res.trips[0].id));
+        else if (unique.length > 0) setSelectedTripId(String(unique[0].id));
       })
       .catch(() => {});
     loadDisruptions();
@@ -241,7 +247,7 @@ function RescueContent() {
                   ) : (
                     trips.map((t) => (
                       <option key={t.id} value={String(t.id)}>
-                        {t.title}
+                        {formatTripOptionLabel(t)}
                       </option>
                     ))
                   )}

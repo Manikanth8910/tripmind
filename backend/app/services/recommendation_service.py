@@ -83,10 +83,12 @@ def parse_instruction_overrides(instruction: Optional[str]) -> dict[str, Any]:
         out["override_budget_bias"] = True
         if "budget_ceiling" not in out["overridden_inferred"]:
             out["overridden_inferred"].append("inferred_budget_ceiling")
-    if any(k in txt for k in ("flight", "fly", "fastest", "quickest")):
+    if any(k in txt for k in ("flight", "fly", "plane", "fastest", "quickest")):
         out["preferred_mode"] = "flight"
         out["override_train_bias"] = True
         out["overridden_inferred"].append("prefer_train")
+    elif any(k in txt for k in ("bus", "volvo", "coach", "sleeper bus", "ksrtc", "tgsrtc", "apsrtc")):
+        out["preferred_mode"] = "bus"
     elif any(k in txt for k in ("train", "rail", "sleeper", "vande bharat", "affordable train")):
         out["preferred_mode"] = "train"
     if any(k in txt for k in ("budget", "cheap", "cheapest", "affordable", "save money")) and not out.get("flexible_budget"):
@@ -171,6 +173,7 @@ class RecommendationService:
                 or (profile.preferred_flight_cabin if profile else "economy")
                 or "economy"
             ).lower(),
+            "preferred_bus_type": (ov.get("bus_type") or "any").lower(),
             "preferred_airline": single_airline,
             "preferred_airlines": pref_airlines,
             "comfort_preference": (
@@ -326,7 +329,7 @@ class RecommendationService:
         # 5. Preference + Hindsight Intelligence Match score (0-100)
         pref_score = 64.0
         pref_mode = prefs.get("preferred_mode", "any")
-        if pref_mode in {"train", "flight"}:
+        if pref_mode in {"train", "flight", "bus"}:
             pref_score += 18.0 if mode == pref_mode else -10.0
         if _time_window_matches(opt.get("departure_time", ""), prefs.get("preferred_departure_time", "any")):
             pref_score += 8.0
@@ -347,6 +350,19 @@ class RecommendationService:
             if memory_signals.get("reject_long_trains") and dur_mins > 14 * 60:
                 pref_score -= 14.0
                 memory_influences.append("Penalised for exceeding comfortable train duration")
+        elif mode == "bus":
+            pref_bt = str(prefs.get("preferred_bus_type") or "any").lower()
+            opt_bt = str(opt.get("bus_type_key") or opt.get("cabin_or_class") or "").lower()
+            if pref_bt not in {"", "any", "all"} and (pref_bt == opt_bt or pref_bt in opt_bt):
+                pref_score += 10.0
+            if opt_bt in {"ac_sleeper", "volvo_semisleeper"}:
+                pref_score += 4.0
+                convenience = min(100.0, convenience + 4.0)
+            if memory_signals.get("budget_conscious") and total_fare is not None and float(total_fare) <= 3500:
+                pref_score += 8.0
+                memory_influences.append("Aligned with value coach & road efficiency")
+            if dur_mins > 14 * 60:
+                convenience = max(15.0, convenience - 8.0)
         else:
             pref_airs = [a.lower() for a in (prefs.get("preferred_airlines") or [])]
             airline = str(opt.get("airline_name") or opt.get("carrier_name") or "").lower()
@@ -375,8 +391,10 @@ class RecommendationService:
                 pref_score += 12.0
             elif mode == "train" and str(opt.get("selected_class") or "").upper() in {"1A", "2A", "CC", "EC"}:
                 pref_score += 8.0
+            elif mode == "bus" and str(opt.get("bus_type_key") or "").lower() in {"ac_sleeper", "volvo_semisleeper"}:
+                pref_score += 6.0
         elif prefs.get("comfort_preference") == "budget":
-            if mode == "train" and total_fare is not None and float(total_fare) <= 2500:
+            if mode in {"train", "bus"} and total_fare is not None and float(total_fare) <= 2500:
                 pref_score += 8.0
 
         pref_score = max(12.0, min(100.0, pref_score))
@@ -530,6 +548,7 @@ class RecommendationService:
         destination: str,
         trains: list[dict[str, Any]],
         flights: list[dict[str, Any]],
+        buses: Optional[list[dict[str, Any]]] = None,
         preference_overrides: Optional[dict[str, Any]] = None,
         use_ai_explanations: bool = True,
         use_hindsight: bool = True,
@@ -558,7 +577,7 @@ class RecommendationService:
 
         signals = self._apply_instruction_resolutions(prefs, raw_signals)
 
-        all_options = [*trains, *flights]
+        all_options = [*trains, *flights, *(buses or [])]
         if not all_options:
             return {
                 "preferences_applied": prefs,
@@ -566,7 +585,7 @@ class RecommendationService:
                 "personalisation_comparison": None,
                 "recommendations": {},
                 "comparison": None,
-                "notice": "No train or flight options matched your search criteria.",
+                "notice": "No bus, train, or flight options matched your search criteria.",
             }
 
         scored = self._score_collection(all_options, prefs, signals)
@@ -684,6 +703,17 @@ class RecommendationService:
             ),
             None,
         )
+        best_bus = next(
+            (
+                item
+                for item in sorted(
+                    [s for s in scored if s["option"].get("mode") == "bus"],
+                    key=lambda x: x["category_scores"]["best_overall"],
+                    reverse=True,
+                )
+            ),
+            None,
+        )
 
         def _fmt_side(scored_item: Optional[dict[str, Any]]) -> dict[str, Any]:
             if not scored_item:
@@ -725,6 +755,7 @@ class RecommendationService:
         comparison = {
             "train": _fmt_side(best_train),
             "flight": _fmt_side(best_flight),
+            "bus": _fmt_side(best_bus),
         }
 
         personalisation_comparison = (

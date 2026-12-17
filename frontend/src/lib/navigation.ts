@@ -1,4 +1,4 @@
-export type NavCategoryKey = "discover" | "plan" | "intelligence" | "manage";
+export type NavCategoryKey = "discover" | "plan" | "intelligence" | "travel-tools";
 
 export interface SecondaryNavItem {
   id: string;
@@ -23,7 +23,7 @@ export const PRIMARY_NAV_CATEGORIES: PrimaryCategory[] = [
     key: "discover",
     label: "Discover",
     defaultHref: "/destinations",
-    description: "Explore curated regions and inspect deep-dive destination dossiers",
+    description: "Find destinations, explore places and discover travel opportunities.",
     items: [
       {
         id: "discover-destinations",
@@ -48,15 +48,15 @@ export const PRIMARY_NAV_CATEGORIES: PrimaryCategory[] = [
     key: "plan",
     label: "Plan",
     defaultHref: "/planner",
-    description: "Compose journeys, simulate what-if adjustments, coordinate groups & map routes",
+    description: "Create itineraries, organize trips and coordinate group travel.",
     items: [
       {
         id: "ai-trip-planner",
         label: "AI Trip Planner",
         href: "/planner",
-        description: "Search live rails & flights, discover stays & test what-if scenarios",
+        description: "Search trains, flights & buses, discover stays & test what-if scenarios",
         matchPath: "/planner",
-        keywords: ["plan", "search", "flights", "hotels", "what-if", "simulator", "recommendations"],
+        keywords: ["plan", "search", "flights", "buses", "trains", "hotels", "what-if", "simulator", "recommendations"],
       },
       {
         id: "my-trips",
@@ -88,7 +88,7 @@ export const PRIMARY_NAV_CATEGORIES: PrimaryCategory[] = [
     key: "intelligence",
     label: "Intelligence",
     defaultHref: "/intelligence",
-    description: "Personal Digital Twin learning, memory ledger & feasibility audits",
+    description: "Access AI-powered insights, travel predictions, simulations and decision-support features.",
     items: [
       {
         id: "travel-digital-twin",
@@ -118,34 +118,34 @@ export const PRIMARY_NAV_CATEGORIES: PrimaryCategory[] = [
     ],
   },
   {
-    key: "manage",
-    label: "Manage",
+    key: "travel-tools",
+    label: "Travel Tools",
     defaultHref: "/budget",
-    description: "Track expenses, search dedicated rail corridors & resolve disruptions",
+    description: "Access practical tools for managing travel expenses, transportation and unexpected disruptions.",
     items: [
       {
         id: "budget-studio",
         label: "Budget Studio",
         href: "/budget",
-        description: "9-category trip expense manager, overrun alerts & split ledgers",
+        description: "Track travel expenses, budgets, payer splits and spending insights.",
         matchPath: "/budget",
-        keywords: ["expenses", "spending", "charts", "overrun", "categories"],
+        keywords: ["expenses", "spending", "charts", "overrun", "categories", "travel tools"],
       },
       {
         id: "railway-intelligence",
         label: "Railway Intelligence",
         href: "/railways",
-        description: "Date-specific train discovery, class fares & corridor matrix",
+        description: "Explore train journeys and railway travel intelligence.",
         matchPath: "/railways",
-        keywords: ["trains", "irctc", "corridor", "classes", "running days"],
+        keywords: ["trains", "irctc", "corridor", "classes", "running days", "transportation", "travel tools"],
       },
       {
         id: "rescue-centre",
         label: "Rescue Centre",
         href: "/rescue",
-        description: "Disruption triage, cascading impact & side-by-side recovery matrix",
+        description: "Manage travel disruptions, cascading impacts and recovery plans.",
         matchPath: "/rescue",
-        keywords: ["delay", "disruption", "recovery", "missed connection", "emergency"],
+        keywords: ["delay", "disruption", "recovery", "missed connection", "emergency", "travel tools"],
       },
     ],
   },
@@ -249,7 +249,7 @@ export function resolveActiveCategory(
     pathname.startsWith("/rescue") ||
     pathname.startsWith("/recovery")
   ) {
-    return "manage";
+    return "travel-tools";
   }
   if (pathname.startsWith("/settings")) return "account";
   return "utility";

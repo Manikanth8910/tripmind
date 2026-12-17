@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   AlertTriangle,
   ArrowRight,
+  Bus,
   Calendar,
   MapPin,
   Plane,
@@ -184,7 +185,9 @@ export default function MyTripsPage() {
                 sel?.train_number ||
                 sel?.flight_number ||
                 trip.recommended_transport?.train_number;
-              const isFlight = (sel?.mode || trip.recommended_transport?.mode) === "flight";
+              const selMode = sel?.mode || trip.recommended_transport?.mode;
+              const isFlight = selMode === "flight";
+              const isBus = selMode === "bus";
 
               return (
                 <Card
@@ -266,6 +269,8 @@ export default function MyTripsPage() {
                         <div className="flex items-center gap-2 min-w-0">
                           {isFlight ? (
                             <Plane className="h-3.5 w-3.5 text-[#A77B55] shrink-0" />
+                          ) : isBus ? (
+                            <Bus className="h-3.5 w-3.5 text-[#A77B55] shrink-0" />
                           ) : (
                             <Train className="h-3.5 w-3.5 text-[#A77B55] shrink-0" />
                           )}

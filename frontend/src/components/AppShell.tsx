@@ -11,8 +11,11 @@ import {
   Menu,
   Search,
   Settings,
+  ShieldAlert,
   SlidersHorizontal,
+  Train,
   User as UserIcon,
+  Wallet,
   X,
 } from "lucide-react";
 import { GlobalCommandPalette } from "@/components/GlobalCommandPalette";
@@ -30,6 +33,12 @@ import {
   resolveActiveCategory,
 } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
+
+const TRAVEL_TOOL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  "budget-studio": Wallet,
+  "railway-intelligence": Train,
+  "rescue-centre": ShieldAlert,
+};
 
 function HybridNavContent({
   userName,
@@ -53,21 +62,33 @@ function HybridNavContent({
   const activeGroup = resolveActiveCategory(pathname);
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(
+    () => activeGroup === "travel-tools"
+  );
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [alertsCount, setAlertsCount] = useState<number>(0);
 
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const toolsTriggerRef = useRef<HTMLButtonElement>(null);
+  const toolsMenuItemRefs = useRef<Array<HTMLAnchorElement | null>>([]);
   const notifRef = useRef<HTMLDivElement>(null);
   const accountRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMobileOpen(false);
+    setToolsOpen(false);
     setNotifOpen(false);
     setAccountOpen(false);
-  }, [pathname, searchParams]);
+    setMobileToolsOpen(activeGroup === "travel-tools");
+  }, [pathname, searchParams, activeGroup]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
+      if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
+        setToolsOpen(false);
+      }
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
@@ -77,6 +98,10 @@ function HybridNavContent({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (toolsOpen) {
+          setToolsOpen(false);
+          toolsTriggerRef.current?.focus();
+        }
         setNotifOpen(false);
         setAccountOpen(false);
         setMobileOpen(false);
@@ -88,7 +113,33 @@ function HybridNavContent({
       document.removeEventListener("mousedown", onDocClick);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, []);
+  }, [toolsOpen]);
+
+  const handleToolsMenuKeyDown = (e: React.KeyboardEvent, idx?: number) => {
+    const items = toolsMenuItemRefs.current.filter(Boolean) as HTMLAnchorElement[];
+    if (items.length === 0) return;
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const nextIdx = idx === undefined ? 0 : (idx + 1) % items.length;
+      items[nextIdx]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prevIdx =
+        idx === undefined ? items.length - 1 : (idx - 1 + items.length) % items.length;
+      items[prevIdx]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setToolsOpen(false);
+      toolsTriggerRef.current?.focus();
+    }
+  };
 
   useEffect(() => {
     if (!isAuthed) return;
@@ -134,10 +185,133 @@ function HybridNavContent({
           >
             {PRIMARY_NAV_CATEGORIES.map((cat) => {
               const isActive = activeGroup === cat.key;
+              if (cat.key === "travel-tools") {
+                return (
+                  <div key={cat.key} ref={toolsRef} className="relative h-full flex items-center">
+                    <button
+                      ref={toolsTriggerRef}
+                      type="button"
+                      onClick={() => {
+                        setToolsOpen((v) => !v);
+                        setNotifOpen(false);
+                        setAccountOpen(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          if (!toolsOpen) {
+                            setToolsOpen(true);
+                            requestAnimationFrame(() => toolsMenuItemRefs.current[0]?.focus());
+                          } else {
+                            handleToolsMenuKeyDown(e);
+                          }
+                        }
+                      }}
+                      title={cat.description}
+                      aria-haspopup="menu"
+                      aria-expanded={toolsOpen}
+                      className={cn(
+                        "relative h-full inline-flex items-center gap-1.5 font-sans font-medium text-[14px] tracking-[0.005em] transition-colors whitespace-nowrap cursor-pointer focus:outline-none focus-visible:text-[#30251F]",
+                        isActive || toolsOpen
+                          ? "text-[#30251F]"
+                          : "text-[#75675A] hover:text-[#30251F]"
+                      )}
+                    >
+                      <span>{cat.label}</span>
+                      <ChevronDown
+                        className={cn(
+                          "h-3.5 w-3.5 transition-transform duration-200",
+                          toolsOpen
+                            ? "rotate-180 text-[#A77B55]"
+                            : isActive
+                            ? "text-[#A77B55]"
+                            : "text-[#75675A]"
+                        )}
+                      />
+                      <span
+                        className={cn(
+                          "absolute inset-x-0 bottom-0 h-[2px] transition-all duration-200",
+                          isActive || toolsOpen
+                            ? "bg-[#A77B55] opacity-100"
+                            : "bg-transparent opacity-0"
+                        )}
+                      />
+                    </button>
+
+                    {toolsOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Travel Tools"
+                        className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-[380px] rounded-2xl border border-[#D5C5AA] bg-[#FFFCF5] shadow-[0_16px_42px_rgba(48,37,31,0.14)] p-2.5 z-50 accordion-enter"
+                      >
+                        <div className="px-3 pt-1 pb-2 border-b border-[#E6DDCF]">
+                          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#A77B55]">
+                            Travel Tools
+                          </p>
+                          <p className="text-[11px] text-[#75675A] mt-0.5">
+                            Practical expenses, railway schedules &amp; disruption recovery
+                          </p>
+                        </div>
+                        <div className="pt-2 space-y-1">
+                          {cat.items.map((item, idx) => {
+                            const itemActive = isSecondaryItemActive(item, pathname, searchParams);
+                            const IconComp = TRAVEL_TOOL_ICONS[item.id] || Wallet;
+                            return (
+                              <Link
+                                key={item.id}
+                                ref={(el) => {
+                                  toolsMenuItemRefs.current[idx] = el;
+                                }}
+                                href={item.href}
+                                role="menuitem"
+                                aria-current={itemActive ? "page" : undefined}
+                                onClick={() => setToolsOpen(false)}
+                                onKeyDown={(e) => handleToolsMenuKeyDown(e, idx)}
+                                className={cn(
+                                  "group flex items-start gap-3.5 p-3 rounded-xl border transition-all duration-150 focus:outline-none focus-visible:border-[#A77B55] focus-visible:bg-[#F8F4EA]",
+                                  itemActive
+                                    ? "bg-[#F1EBDD] border-[#A77B55]/55"
+                                    : "bg-transparent border-transparent hover:bg-[#F8F4EA] hover:border-[#E6DDCF]"
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    "h-9 w-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors",
+                                    itemActive
+                                      ? "bg-[#FFFCF5] border-[#A77B55]/50 text-[#A77B55]"
+                                      : "bg-[#F1EBDD]/75 border-[#E6DDCF] text-[#75675A] group-hover:text-[#A77B55] group-hover:border-[#D5C5AA]"
+                                  )}
+                                >
+                                  <IconComp className="h-4 w-4" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="font-sans text-[13.5px] font-semibold text-[#30251F] leading-snug">
+                                      {item.label}
+                                    </p>
+                                    {itemActive && (
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[#A77B55] shrink-0" />
+                                    )}
+                                  </div>
+                                  <p className="text-[12px] text-[#75675A] leading-relaxed mt-0.5">
+                                    {item.description}
+                                  </p>
+                                </div>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
               return (
                 <Link
                   key={cat.key}
                   href={cat.defaultHref}
+                  title={cat.description}
+                  aria-current={isActive ? "true" : undefined}
                   className={cn(
                     "relative h-full inline-flex items-center font-sans font-medium text-[14px] tracking-[0.005em] transition-colors whitespace-nowrap",
                     isActive
@@ -178,6 +352,7 @@ function HybridNavContent({
               <button
                 type="button"
                 onClick={() => {
+                  setToolsOpen(false);
                   setNotifOpen((v) => !v);
                   setAccountOpen(false);
                 }}
@@ -262,6 +437,7 @@ function HybridNavContent({
                 <button
                   type="button"
                   onClick={() => {
+                    setToolsOpen(false);
                     setAccountOpen((v) => !v);
                     setNotifOpen(false);
                   }}
@@ -404,33 +580,97 @@ function HybridNavContent({
                 </Link>
               </div>
 
-              {PRIMARY_NAV_CATEGORIES.map((cat) => (
-                <div key={cat.key} className="space-y-2">
-                  <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-[#9A8C7F]">
-                    {cat.label}
-                  </p>
-                  <div className="space-y-1 pl-2 border-l border-[#E6DDCF]">
-                    {cat.items.map((item) => {
-                      const active = isSecondaryItemActive(item, pathname, searchParams);
-                      return (
-                        <Link
-                          key={item.id}
-                          href={item.href}
-                          onClick={() => setMobileOpen(false)}
+              {PRIMARY_NAV_CATEGORIES.map((cat) => {
+                if (cat.key === "travel-tools") {
+                  return (
+                    <div key={cat.key} className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => setMobileToolsOpen((v) => !v)}
+                        aria-expanded={mobileToolsOpen}
+                        className="w-full flex items-center justify-between text-left cursor-pointer"
+                      >
+                        <span className="text-[10px] font-medium uppercase tracking-[0.18em] text-[#9A8C7F]">
+                          {cat.label}
+                        </span>
+                        <ChevronDown
                           className={cn(
-                            "block py-1.5 pl-3 text-[13px] transition-colors",
-                            active
-                              ? "text-[#30251F] font-medium border-l-2 border-[#A77B55] -ml-[1px]"
-                              : "text-[#75675A] hover:text-[#30251F]"
+                            "h-3.5 w-3.5 text-[#A77B55] transition-transform duration-200",
+                            mobileToolsOpen && "rotate-180"
                           )}
-                        >
-                          {item.label}
-                        </Link>
-                      );
-                    })}
+                        />
+                      </button>
+                      {mobileToolsOpen && (
+                        <div className="space-y-2 rounded-2xl border border-[#D5C5AA] bg-[#FFFCF5] p-2.5 shadow-[0_8px_22px_rgba(48,37,31,0.06)]">
+                          {cat.items.map((item) => {
+                            const active = isSecondaryItemActive(item, pathname, searchParams);
+                            const IconComp = TRAVEL_TOOL_ICONS[item.id] || Wallet;
+                            return (
+                              <Link
+                                key={item.id}
+                                href={item.href}
+                                onClick={() => setMobileOpen(false)}
+                                className={cn(
+                                  "flex items-start gap-2.5 p-2.5 rounded-xl border transition-colors",
+                                  active
+                                    ? "bg-[#F1EBDD] border-[#A77B55]/55"
+                                    : "border-transparent hover:bg-[#F8F4EA]"
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    "h-7 w-7 rounded-lg border flex items-center justify-center shrink-0 mt-0.5",
+                                    active
+                                      ? "bg-[#FFFCF5] border-[#A77B55]/50 text-[#A77B55]"
+                                      : "bg-[#F1EBDD]/75 border-[#E6DDCF] text-[#75675A]"
+                                  )}
+                                >
+                                  <IconComp className="h-3.5 w-3.5" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-[13px] font-semibold text-[#30251F]">
+                                    {item.label}
+                                  </p>
+                                  <p className="text-[11px] text-[#75675A] leading-snug mt-0.5">
+                                    {item.description}
+                                  </p>
+                                </div>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+                return (
+                  <div key={cat.key} className="space-y-2">
+                    <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-[#9A8C7F]">
+                      {cat.label}
+                    </p>
+                    <div className="space-y-1 pl-2 border-l border-[#E6DDCF]">
+                      {cat.items.map((item) => {
+                        const active = isSecondaryItemActive(item, pathname, searchParams);
+                        return (
+                          <Link
+                            key={item.id}
+                            href={item.href}
+                            onClick={() => setMobileOpen(false)}
+                            className={cn(
+                              "block py-1.5 pl-3 text-[13px] transition-colors",
+                              active
+                                ? "text-[#30251F] font-medium border-l-2 border-[#A77B55] -ml-[1px]"
+                                : "text-[#75675A] hover:text-[#30251F]"
+                            )}
+                          >
+                            {item.label}
+                          </Link>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
 
               <div className="space-y-2 pt-2 border-t border-[#E6DDCF]">
                 <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-[#9A8C7F]">

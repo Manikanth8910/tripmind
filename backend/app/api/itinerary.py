@@ -579,38 +579,90 @@ def get_trip_map_intelligence(
         terrain=terrain,
     )
 
-    scheduled_names = {it.title.lower() for it in trip.itinerary_items}
-    nearby_attractions = [
-        {
-            "name": s["name"],
-            "category": s.get("category", "attraction"),
-            "lat": s.get("lat"),
-            "lon": s.get("lon"),
-            "cost_inr": s.get("cost_inr", 0),
-            "already_scheduled": s["name"].lower() in scheduled_names,
-            "distance_from_stay_km": (
-                haversine_km(float(stay["lat"]), float(stay["lon"]), float(s["lat"]), float(s["lon"]))
-                if stay.get("lat") and stay.get("lon") and s.get("lat") and s.get("lon")
-                else None
-            ),
-        }
-        for s in (dest_data.get("spots_ranked") or [])
-    ]
-    nearby_restaurants = [
-        {
-            "name": r["name"],
-            "cuisine": r.get("cuisine", ""),
-            "lat": r.get("lat"),
-            "lon": r.get("lon"),
-            "avg_cost_inr": r.get("avg_cost_inr", 350),
-            "distance_from_stay_km": (
-                haversine_km(float(stay["lat"]), float(stay["lon"]), float(r["lat"]), float(r["lon"]))
-                if stay.get("lat") and stay.get("lon") and r.get("lat") and r.get("lon")
-                else None
-            ),
-        }
-        for r in (dest_data.get("restaurants") or [])
-    ]
+    def _norm_spot_text(val: Optional[str]) -> str:
+        t = (val or "").strip().lower()
+        for prefix in (
+            "lunch:",
+            "dinner:",
+            "brunch:",
+            "breakfast at ",
+            "farewell brunch at ",
+            "arrival & check-in:",
+            "stay:",
+        ):
+            if t.startswith(prefix):
+                t = t[len(prefix) :].strip()
+        return " ".join("".join(ch if ch.isalnum() else " " for ch in t).split())
+
+    scheduled_stems: list[str] = []
+    scheduled_coords: list[tuple[float, float]] = []
+    for it in trip.itinerary_items:
+        for txt in (it.title, it.location_name):
+            st = _norm_spot_text(txt)
+            if st and len(st) >= 4:
+                scheduled_stems.append(st)
+        if (
+            it.category not in {"transit", "checkin"}
+            and it.latitude is not None
+            and it.longitude is not None
+        ):
+            scheduled_coords.append((float(it.latitude), float(it.longitude)))
+
+    def _is_already_scheduled(name: str, lat: Optional[float], lon: Optional[float]) -> bool:
+        stem = _norm_spot_text(name)
+        if stem and any(stem == s or stem in s or s in stem for s in scheduled_stems):
+            return True
+        if lat is not None and lon is not None:
+            for s_lat, s_lon in scheduled_coords:
+                if haversine_km(s_lat, s_lon, float(lat), float(lon)) < 0.06:
+                    return True
+        return False
+
+    seen_attr_stems: set[str] = set()
+    nearby_attractions = []
+    for s in (dest_data.get("spots_ranked") or []):
+        st = _norm_spot_text(s.get("name"))
+        if not st or st in seen_attr_stems:
+            continue
+        seen_attr_stems.add(st)
+        nearby_attractions.append(
+            {
+                "name": s["name"],
+                "category": s.get("category", "attraction"),
+                "lat": s.get("lat"),
+                "lon": s.get("lon"),
+                "cost_inr": s.get("cost_inr", 0),
+                "already_scheduled": _is_already_scheduled(s["name"], s.get("lat"), s.get("lon")),
+                "distance_from_stay_km": (
+                    haversine_km(float(stay["lat"]), float(stay["lon"]), float(s["lat"]), float(s["lon"]))
+                    if stay.get("lat") and stay.get("lon") and s.get("lat") and s.get("lon")
+                    else None
+                ),
+            }
+        )
+
+    seen_rest_stems: set[str] = set()
+    nearby_restaurants = []
+    for r in (dest_data.get("restaurants") or []):
+        st = _norm_spot_text(r.get("name"))
+        if not st or st in seen_rest_stems:
+            continue
+        seen_rest_stems.add(st)
+        nearby_restaurants.append(
+            {
+                "name": r["name"],
+                "cuisine": r.get("cuisine", ""),
+                "lat": r.get("lat"),
+                "lon": r.get("lon"),
+                "avg_cost_inr": r.get("avg_cost_inr", 350),
+                "already_scheduled": _is_already_scheduled(r["name"], r.get("lat"), r.get("lon")),
+                "distance_from_stay_km": (
+                    haversine_km(float(stay["lat"]), float(stay["lon"]), float(r["lat"]), float(r["lon"]))
+                    if stay.get("lat") and stay.get("lon") and r.get("lat") and r.get("lon")
+                    else None
+                ),
+            }
+        )
 
     return {
         "trip_id": trip.id,

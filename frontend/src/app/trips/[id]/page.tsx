@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Brain,
+  Bus,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -1156,6 +1157,7 @@ export default function TripDetailsPage() {
                 rec?.mode ||
                 (rec?.airline_name || rec?.flight_number ? "flight" : "train");
               const isFlight = mode === "flight";
+              const isBus = mode === "bus";
               const isLive = Boolean(hasSnap ? snap?.is_live : rec?.is_live);
               const carrierName =
                 (hasSnap ? snap?.carrier_name : undefined) ||
@@ -1222,6 +1224,8 @@ export default function TripDetailsPage() {
                       <p className="text-[11px] uppercase tracking-[0.14em] text-[#75675A] flex items-center gap-1.5">
                         {isFlight ? (
                           <Plane className="h-3.5 w-3.5 text-[#A77B55]" />
+                        ) : isBus ? (
+                          <Bus className="h-3.5 w-3.5 text-[#A77B55]" />
                         ) : (
                           <Train className="h-3.5 w-3.5 text-[#A77B55]" />
                         )}

@@ -814,6 +814,7 @@ class HindsightMemoryService:
 
         train_selections = [s for s in selections if s.mode == "train"]
         flight_selections = [s for s in selections if s.mode == "flight"]
+        bus_selections = [s for s in selections if s.mode == "bus"]
         if train_selections:
             avg_tf = int(sum(float(s.selected_fare or 0) for s in train_selections) / len(train_selections))
             top_carrier = (train_selections[0].option_snapshot or {}).get("carrier_name") or "Train"
@@ -835,6 +836,18 @@ class HindsightMemoryService:
                     "label": f"Selected {len(flight_selections)} flight journey(s) averaging ₹{avg_ff:,}",
                     "confidence_type": "observed",
                     "confidence_score": 0.94,
+                    "source_experience": f"{top_carrier} selection history",
+                }
+            )
+        if bus_selections:
+            avg_bf = int(sum(float(s.selected_fare or 0) for s in bus_selections) / len(bus_selections))
+            top_carrier = (bus_selections[0].option_snapshot or {}).get("carrier_name") or "Bus Coach"
+            observed_behaviour.append(
+                {
+                    "trait_key": "observed_bus_choices",
+                    "label": f"Selected {len(bus_selections)} bus coach journey(s) averaging ₹{avg_bf:,}",
+                    "confidence_type": "observed",
+                    "confidence_score": 0.93,
                     "source_experience": f"{top_carrier} selection history",
                 }
             )

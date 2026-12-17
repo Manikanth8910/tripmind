@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from sqlalchemy.orm import Session
 
+from app.services.bus_service import search_buses
 from app.services.flight_service import search_flights
 from app.services.persistence_service import persistence_service
 from app.services.railway_service import search_railways
@@ -25,6 +26,7 @@ class TravelSearchService:
         children: int = 0,
         preferred_class: str = "3A",
         cabin_class: str = "economy",
+        bus_type: str = "any",
         max_budget: Optional[float] = None,
         preferred_departure_time: str = "any",
         preferred_airlines: Optional[list[str]] = None,
@@ -33,14 +35,15 @@ class TravelSearchService:
         modes: Optional[list[str]] = None,
         force_refresh: bool = False,
     ) -> dict[str, Any]:
-        active_modes = [m.lower() for m in (modes or ["train", "flight"]) if m.lower() in {"train", "flight"}]
+        active_modes = [m.lower() for m in (modes or ["train", "flight", "bus"]) if m.lower() in {"train", "flight", "bus"}]
         if not active_modes:
-            active_modes = ["train", "flight"]
+            active_modes = ["train", "flight", "bus"]
 
         total_passengers = adults + children
         pref_fingerprint = {
             "preferred_class": preferred_class.upper(),
             "cabin_class": cabin_class.lower(),
+            "bus_type": bus_type.lower(),
             "max_budget": max_budget,
             "preferred_departure_time": preferred_departure_time,
             "preferred_airlines": sorted([a.strip().lower() for a in (preferred_airlines or []) if a.strip()]),
@@ -68,6 +71,7 @@ class TravelSearchService:
                 ]
                 trains = [o for o in serialized_opts if o["mode"] == "train"]
                 flights = [o for o in serialized_opts if o["mode"] == "flight"]
+                buses = [o for o in serialized_opts if o["mode"] == "bus"]
                 ds = cached.data_sources or {}
                 return {
                     "search_id": cached.id,
@@ -81,8 +85,10 @@ class TravelSearchService:
                     "passenger_count": cached.passenger_count,
                     "trains": trains,
                     "flights": flights,
+                    "buses": buses,
                     "rail_meta": ds.get("rail_meta", {}),
                     "flight_meta": ds.get("flight_meta", {}),
+                    "bus_meta": ds.get("bus_meta", {}),
                     "is_live": cached.is_live,
                     "last_updated": ds.get("last_updated") or (
                         cached.created_at.isoformat() if cached.created_at else None
@@ -92,8 +98,10 @@ class TravelSearchService:
 
         trains: list[dict[str, Any]] = []
         flights: list[dict[str, Any]] = []
+        buses: list[dict[str, Any]] = []
         rail_meta: dict[str, Any] = {"included": False}
         flight_meta: dict[str, Any] = {"included": False}
+        bus_meta: dict[str, Any] = {"included": False}
 
         if "train" in active_modes:
             max_tx = max_connections if journey_type != "direct" else 0
@@ -151,11 +159,36 @@ class TravelSearchService:
                 "count": len(flights),
             }
 
+        if "bus" in active_modes:
+            bus_res = search_buses(
+                source=origin,
+                destination=destination,
+                travel_date=departure_date,
+                travellers=total_passengers,
+                bus_type=bus_type,
+                max_budget=max_budget,
+                preferred_departure_time=preferred_departure_time,
+                journey_type="direct" if max_connections == 0 else journey_type,
+            )
+            buses = bus_res["buses"]
+            bus_meta = {
+                "included": True,
+                "data_source": bus_res["data_source"],
+                "verification_status": bus_res["verification_status"],
+                "is_live": bus_res["is_live"],
+                "last_updated": bus_res["last_updated"],
+                "provider_error": bus_res.get("provider_error"),
+                "connectivity_note": bus_res.get("connectivity_note", ""),
+                "notice": bus_res["notice"],
+                "count": len(buses),
+            }
+
         now_iso = datetime.now(timezone.utc).isoformat()
-        combined_live = bool(rail_meta.get("is_live") or flight_meta.get("is_live"))
+        combined_live = bool(rail_meta.get("is_live") or flight_meta.get("is_live") or bus_meta.get("is_live"))
         data_sources = {
             "rail_meta": rail_meta,
             "flight_meta": flight_meta,
+            "bus_meta": bus_meta,
             "last_updated": now_iso,
         }
 
@@ -170,7 +203,7 @@ class TravelSearchService:
             adults=adults,
             children=children,
             preferences=pref_fingerprint,
-            options_payloads=[*trains, *flights],
+            options_payloads=[*trains, *flights, *buses],
             data_sources=data_sources,
             is_live=combined_live,
         )
@@ -182,6 +215,7 @@ class TravelSearchService:
         ]
         persisted_trains = [o for o in serialized_opts if o["mode"] == "train"]
         persisted_flights = [o for o in serialized_opts if o["mode"] == "flight"]
+        persisted_buses = [o for o in serialized_opts if o["mode"] == "bus"]
 
         return {
             "search_id": persisted_search.id,
@@ -195,8 +229,10 @@ class TravelSearchService:
             "passenger_count": persisted_search.passenger_count,
             "trains": persisted_trains,
             "flights": persisted_flights,
+            "buses": persisted_buses,
             "rail_meta": rail_meta,
             "flight_meta": flight_meta,
+            "bus_meta": bus_meta,
             "is_live": combined_live,
             "last_updated": now_iso,
             "expires_at": (

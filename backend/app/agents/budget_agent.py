@@ -17,7 +17,11 @@ PHASE3_BUDGET_CATEGORIES = [
 def _normalize_expense_category(raw: str, mode_hint: str = "train") -> str:
     c = (raw or "other").strip().lower()
     if c == "transportation":
-        return "flight_tickets" if mode_hint == "flight" else "train_tickets"
+        if mode_hint == "flight":
+            return "flight_tickets"
+        if mode_hint == "bus":
+            return "other"
+        return "train_tickets"
     if c == "miscellaneous":
         return "other"
     if c in PHASE3_BUDGET_CATEGORIES:
@@ -96,7 +100,7 @@ class BudgetAgent:
         categories = {
             # Keep `transportation` key for Phase 1/2 compatibility AND populate explicit ticket category
             "transportation": transport_cost,
-            "train_tickets": transport_cost if mode_used != "flight" else 0.0,
+            "train_tickets": transport_cost if mode_used == "train" else 0.0,
             "flight_tickets": transport_cost if mode_used == "flight" else 0.0,
             "accommodation": accommodation_cost,
             "food": food_cost,
@@ -104,7 +108,7 @@ class BudgetAgent:
             "activities": activity_cost,
             "shopping": 0.0,
             "emergency": emergency_reserve,
-            "other": 0.0,
+            "other": transport_cost if mode_used == "bus" else 0.0,
             "miscellaneous": emergency_reserve,
         }
 
@@ -220,6 +224,13 @@ class BudgetAgent:
         orig_breakdown = dict(trip.budget_breakdown or {})
         orig_cats = dict(orig_breakdown.get("categories") or {})
         orig_total = float(orig_breakdown.get("total_estimated", trip.total_budget))
+        orig_tr = float(orig_cats.get("transportation", 0) or 0)
+        bus_ticket_mirrored_in_other = (
+            orig_tr > 0
+            and float(orig_cats.get("train_tickets", 0) or 0) == 0.0
+            and float(orig_cats.get("flight_tickets", 0) or 0) == 0.0
+            and abs(float(orig_cats.get("other", 0) or 0) - orig_tr) < 0.01
+        )
 
         new_cats = dict(orig_cats)
         new_days = max(1, trip.days + extra_days)
@@ -240,12 +251,18 @@ class BudgetAgent:
             curr_tr = float(new_cats.get("transportation", 6000))
             if mode_l == "bus":
                 new_cats["transportation"] = round(curr_tr * 0.78, 2)
+                if bus_ticket_mirrored_in_other:
+                    new_cats["other"] = new_cats["transportation"]
                 changes.append("Switched intercity mode to Bus (-22% transit fare, longer travel duration).")
             elif mode_l == "flight":
                 new_cats["transportation"] = round(curr_tr * 2.6, 2)
+                if bus_ticket_mirrored_in_other:
+                    new_cats["other"] = 0.0
                 changes.append("Switched intercity mode to Flight (+160% transit fare, saves ~14 hours).")
             elif mode_l == "train":
                 new_cats["transportation"] = round(curr_tr * 1.0, 2)
+                if bus_ticket_mirrored_in_other:
+                    new_cats["other"] = 0.0
                 changes.append("Kept Express Rail corridor for best cost-to-comfort balance.")
 
         if remove_activity_id is not None:
@@ -265,8 +282,11 @@ class BudgetAgent:
         if budget_delta != 0:
             changes.append(f"Adjusted total budget cap by ₹{int(budget_delta):+d} -> ₹{int(new_budget):,}.")
 
-        # Avoid double-counting transportation vs ticket sub-buckets
-        if "transportation" in new_cats and ("train_tickets" in new_cats or "flight_tickets" in new_cats):
+        # Avoid double-counting transportation vs ticket sub-buckets (and bus ticket mirror in `other`)
+        if "transportation" in new_cats and (
+            "train_tickets" in new_cats or "flight_tickets" in new_cats or bus_ticket_mirrored_in_other
+        ):
+            extra_other = 0.0 if bus_ticket_mirrored_in_other else float(new_cats.get("other", 0))
             new_total = round(
                 float(new_cats.get("transportation", 0))
                 + float(new_cats.get("accommodation", 0))
@@ -275,7 +295,7 @@ class BudgetAgent:
                 + float(new_cats.get("activities", 0))
                 + float(new_cats.get("shopping", 0))
                 + float(new_cats.get("emergency", new_cats.get("miscellaneous", 0)))
-                + float(new_cats.get("other", 0)),
+                + extra_other,
                 2,
             )
         else:

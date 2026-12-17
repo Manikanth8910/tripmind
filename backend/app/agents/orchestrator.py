@@ -166,7 +166,8 @@ class TripMindOrchestrator:
         rail_alts = rail_data.get("alternatives") or []
         for tier_key, cfg in tier_configs.items():
             if selected_transport_option and (
-                tier_key == selected_tier or selected_transport_option.get("mode") == "flight"
+                tier_key == selected_tier
+                or selected_transport_option.get("mode") in {"flight", "bus"}
             ):
                 rail_for_tier = {
                     **selected_transport_option,

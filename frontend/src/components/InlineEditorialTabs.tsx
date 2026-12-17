@@ -22,11 +22,15 @@ export function InlineEditorialTabs({
   const activeGroup = resolveActiveCategory(pathname);
 
   const activeCategoryObj = PRIMARY_NAV_CATEGORIES.find((c) => c.key === activeGroup);
-  const items: SecondaryNavItem[] | null = activeCategoryObj
-    ? activeCategoryObj.items
-    : activeGroup === "account"
-    ? ACCOUNT_NAV_ITEMS
-    : null;
+  // Travel Tools renders via the header dropdown rather than inline editorial tabs
+  const items: SecondaryNavItem[] | null =
+    activeGroup === "travel-tools"
+      ? null
+      : activeCategoryObj
+      ? activeCategoryObj.items
+      : activeGroup === "account"
+      ? ACCOUNT_NAV_ITEMS
+      : null;
 
   if (!items || items.length === 0) return null;
 
